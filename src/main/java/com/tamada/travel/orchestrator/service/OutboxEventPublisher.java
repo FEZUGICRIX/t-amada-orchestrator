@@ -2,36 +2,27 @@ package com.tamada.travel.orchestrator.service;
 
 import com.tamada.travel.orchestrator.config.OutboxKafkaProperties;
 import com.tamada.travel.orchestrator.model.OutboxMessage;
-import com.tamada.travel.orchestrator.model.OutboxStatus;
 import com.tamada.travel.orchestrator.observability.SagaMetrics;
-import com.tamada.travel.orchestrator.repository.OutboxRepository;
-import io.micrometer.core.instrument.Gauge;
 import lombok.extern.slf4j.Slf4j;
 import net.javacrumbs.shedlock.core.LockAssert;
 import net.javacrumbs.shedlock.spring.annotation.SchedulerLock;
 import org.apache.kafka.clients.producer.ProducerRecord;
 import org.apache.kafka.common.header.internals.RecordHeader;
-import org.springframework.data.domain.PageRequest;
-import org.springframework.data.domain.Pageable;
+import org.jspecify.annotations.Nullable;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.data.domain.Slice;
-import org.springframework.data.domain.SliceImpl;
 import org.springframework.kafka.core.KafkaTemplate;
 import org.springframework.scheduling.annotation.Scheduled;
 import org.springframework.stereotype.Service;
-import org.springframework.transaction.annotation.Transactional;
-import org.springframework.transaction.support.TransactionTemplate;
 
 import java.nio.charset.StandardCharsets;
 import java.time.Clock;
 import java.time.Duration;
 import java.time.Instant;
 import java.util.ArrayList;
-import java.util.EnumMap;
 import java.util.HashSet;
 import java.util.List;
-import java.util.Map;
 import java.util.Set;
-import java.util.UUID;
 import java.util.concurrent.TimeUnit;
 
 /**
@@ -55,45 +46,34 @@ public class OutboxEventPublisher {
 
     private static final int MAX_BATCHES_PER_RUN = 20;
 
-    private final OutboxRepository outboxRepository;
+    private final OutboxService outboxService;
     private final KafkaTemplate<String, String> kafkaTemplate;
     private final OutboxKafkaProperties properties;
     private final SagaMetrics metrics;
-    private final TransactionTemplate transactionTemplate;
     private final Clock clock;
 
     public OutboxEventPublisher(
-            OutboxRepository outboxRepository,
+            OutboxService outboxService,
             KafkaTemplate<String, String> kafkaTemplate,
             OutboxKafkaProperties properties,
-            SagaMetrics metrics,
-            TransactionTemplate transactionTemplate
+            SagaMetrics metrics
     ) {
-        this(outboxRepository, kafkaTemplate, properties, metrics, transactionTemplate, Clock.systemUTC());
+        this(outboxService, kafkaTemplate, properties, metrics, Clock.systemUTC());
     }
 
-    @org.springframework.beans.factory.annotation.Autowired
+    @Autowired
     public OutboxEventPublisher(
-            OutboxRepository outboxRepository,
-            KafkaTemplate<String, String> kafkaTemplate,
+            OutboxService outboxService,
+            @Nullable KafkaTemplate<String, String> kafkaTemplate,
             OutboxKafkaProperties properties,
-            SagaMetrics metrics,
-            TransactionTemplate transactionTemplate,
-            Clock clock
+            @Nullable SagaMetrics metrics,
+            @Nullable Clock clock
     ) {
-        this.outboxRepository = outboxRepository;
+        this.outboxService = outboxService;
         this.kafkaTemplate = kafkaTemplate;
         this.properties = properties;
         this.metrics = metrics;
-        this.transactionTemplate = transactionTemplate;
         this.clock = clock != null ? clock : Clock.systemUTC();
-
-        if (metrics != null && metrics.getRegistry() != null) {
-            Gauge.builder("orchestrator.outbox.pending.backlog", outboxRepository,
-                    repo -> repo.countByStatus(OutboxStatus.PENDING))
-                    .description("Current number of pending outbox messages waiting to be published to Kafka")
-                    .register(metrics.getRegistry());
-        }
     }
 
     @Scheduled(
@@ -119,7 +99,7 @@ public class OutboxEventPublisher {
         Set<String> failedAggregates = new HashSet<>();
 
         while (batchCount < MAX_BATCHES_PER_RUN) {
-            Slice<OutboxMessage> pendingSlice = fetchPendingBatch(properties.batchSize());
+            Slice<OutboxMessage> pendingSlice = outboxService.fetchPendingBatch(properties.batchSize());
             if (pendingSlice == null || !pendingSlice.hasContent()) {
                 break;
             }
@@ -138,12 +118,6 @@ public class OutboxEventPublisher {
         }
 
         return totalPublished;
-    }
-
-    protected Slice<OutboxMessage> fetchPendingBatch(int batchSize) {
-        Pageable pageable = PageRequest.of(0, batchSize);
-        Slice<OutboxMessage> slice = outboxRepository.findReadyPendingMessages(Instant.now(clock), pageable);
-        return slice != null ? slice : new SliceImpl<>(List.of(), pageable, false);
     }
 
     private int publishBatch(List<OutboxMessage> pendingMessages, Set<String> failedAggregates) {
@@ -166,13 +140,18 @@ public class OutboxEventPublisher {
             }
         }
 
-        saveMessageStatuses(processedMessages);
+        if (!processedMessages.isEmpty()) {
+            outboxService.saveMessageStatuses(processedMessages);
+        }
         return batchPublished;
     }
 
     public boolean publishSingleMessage(OutboxMessage message) {
+        if (message == null) {
+            return false;
+        }
         boolean sent = sendAndUpdateState(message);
-        saveMessageStatuses(List.of(message));
+        outboxService.saveMessageStatus(message);
         return sent;
     }
 
@@ -257,59 +236,6 @@ public class OutboxEventPublisher {
             record.headers().add(new RecordHeader("outboxId", message.getId().toString().getBytes(StandardCharsets.UTF_8)));
         }
         return record;
-    }
-
-    @Transactional
-    public void saveMessageStatus(OutboxMessage message) {
-        if (message != null) {
-            saveMessageStatuses(List.of(message));
-        }
-    }
-
-    @Transactional
-    public void saveMessageStatuses(List<OutboxMessage> messages) {
-        if (messages == null || messages.isEmpty()) {
-            return;
-        }
-        if (transactionTemplate != null) {
-            transactionTemplate.executeWithoutResult(status -> doSaveMessageStatuses(messages));
-            return;
-        }
-        doSaveMessageStatuses(messages);
-    }
-
-    private void doSaveMessageStatuses(List<OutboxMessage> messages) {
-        Map<OutboxStatus, List<UUID>> terminalIdsByStatus = new EnumMap<>(OutboxStatus.class);
-        Map<OutboxStatus, Instant> processedAtByStatus = new EnumMap<>(OutboxStatus.class);
-        List<OutboxMessage> individualSaves = new ArrayList<>();
-
-        for (OutboxMessage message : messages) {
-            if (message.getId() == null) {
-                individualSaves.add(message);
-                continue;
-            }
-            if (message.getStatus() == OutboxStatus.SENT) {
-                terminalIdsByStatus.computeIfAbsent(OutboxStatus.SENT, ignored -> new ArrayList<>())
-                        .add(message.getId());
-                if (message.getProcessedAt() != null) {
-                    processedAtByStatus.putIfAbsent(OutboxStatus.SENT, message.getProcessedAt());
-                }
-            } else {
-                // Retry schedules (PENDING with retryCount/nextRetryAt/lastError), FAILED, DEAD_LETTER
-                // persist full error/retry metadata via saveAll
-                individualSaves.add(message);
-            }
-        }
-
-        for (Map.Entry<OutboxStatus, List<UUID>> entry : terminalIdsByStatus.entrySet()) {
-            OutboxStatus status = entry.getKey();
-            Instant processedAt = processedAtByStatus.getOrDefault(status, Instant.now(clock));
-            outboxRepository.updateStatusByIds(entry.getValue(), status, processedAt);
-        }
-
-        if (!individualSaves.isEmpty()) {
-            outboxRepository.saveAll(individualSaves);
-        }
     }
 
     private void forwardToDeadLetterQueue(

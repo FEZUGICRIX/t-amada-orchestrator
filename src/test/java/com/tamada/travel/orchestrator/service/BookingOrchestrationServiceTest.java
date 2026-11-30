@@ -15,6 +15,12 @@ import com.tamada.travel.orchestrator.model.BookingType;
 import com.tamada.travel.orchestrator.model.CompositeOrder;
 import com.tamada.travel.orchestrator.model.OrderStatus;
 import com.tamada.travel.orchestrator.repository.CompositeOrderRepository;
+import com.tamada.travel.orchestrator.service.error.StepErrorMapper;
+import com.tamada.travel.orchestrator.service.error.UserErrorMessageResolver;
+import com.tamada.travel.orchestrator.service.orchestration.SagaCompensator;
+import com.tamada.travel.orchestrator.service.orchestration.SagaExecutionLock;
+import com.tamada.travel.orchestrator.service.orchestration.StepExecutor;
+import com.tamada.travel.orchestrator.service.orchestration.StepResponseValidator;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.springframework.http.HttpStatus;
@@ -24,6 +30,7 @@ import org.springframework.transaction.TransactionDefinition;
 import org.springframework.transaction.TransactionStatus;
 import org.springframework.transaction.support.SimpleTransactionStatus;
 import org.springframework.transaction.support.TransactionTemplate;
+import tools.jackson.databind.json.JsonMapper;
 
 import java.lang.reflect.Proxy;
 import java.time.Instant;
@@ -68,11 +75,32 @@ class BookingOrchestrationServiceTest {
                 new NoOpTransactionManager()
         );
 
-        service = new BookingOrchestrationService(
-                createRepository(),
-                registry,
-                transactionTemplate
+        CompositeOrderRepository repository = createRepository();
+        StepResponseValidator validator = new StepResponseValidator();
+        UserErrorMessageResolver errorResolver = new UserErrorMessageResolver();
+        StepErrorMapper stepErrorMapper = new StepErrorMapper(errorResolver, JsonMapper.builder().build());
+        StepExecutor stepExecutor = new StepExecutor(registry, validator, repository, transactionTemplate);
+        SagaCompensator compensator = new SagaCompensator(
+                registry, validator, repository, transactionTemplate,
+                errorResolver, null, stepErrorMapper, null, null, null
         );
+
+        service = new BookingOrchestrationService(
+                repository,
+                transactionTemplate,
+                stepExecutor,
+                compensator,
+                new SagaExecutionLock(),
+                errorResolver,
+                null,
+                stepErrorMapper,
+                null,
+                null,
+                null,
+                null,
+                Runnable::run
+        );
+        service.setPartialCompensationEnabled(false);
     }
 
     @Test
@@ -546,6 +574,53 @@ class BookingOrchestrationServiceTest {
         // Flight failure must trigger full compensation and mark order CANCELLED
         assertEquals(BookingStatus.FAILED, flightStep.getStatus());
         assertEquals(OrderStatus.CANCELLED, order.getStatus());
+    }
+
+    @Test
+    void shouldRejectOrchestrateWhenOrderIsAlreadyProcessingWhileRecoverResumes() {
+        CompositeOrder order = createOrder(BookingType.FLIGHT, BookingType.HOTEL);
+        BookingStep flightStep = order.getBookingSteps().get(0);
+        BookingStep hotelStep = order.getBookingSteps().get(1);
+
+        order.startProcessing();
+        BookingStep startedFlight = order.startNextBookingStep().orElseThrow();
+        startedFlight.confirm(UUID.randomUUID().toString());
+
+        // Calling orchestrate() directly on a PROCESSING order must fail with 409 InvalidStateTransitionException
+        assertThrows(
+                com.tamada.travel.orchestrator.exception.InvalidStateTransitionException.class,
+                () -> service.orchestrate(orderId)
+        );
+
+        // Calling recover() safely resumes and completes remaining steps
+        stubSuccessfulBooking(hotelStep);
+        CompositeOrder recovered = service.recover(orderId);
+        assertEquals(OrderStatus.COMPLETED, recovered.getStatus());
+        assertEquals(BookingStatus.CONFIRMED, hotelStep.getStatus());
+    }
+
+    @Test
+    void shouldFailAllFailedStepsInParallelBatchWithoutLeavingAnyStepProcessing() {
+        service.setParallelStepsEnabled(true);
+        service.setPartialCompensationEnabled(false);
+
+        CompositeOrder order = createOrder(BookingType.FLIGHT, BookingType.HOTEL, BookingType.INSURANCE);
+        BookingStep flightStep = order.getBookingSteps().get(0);
+        BookingStep hotelStep = order.getBookingSteps().get(1);
+        BookingStep insuranceStep = order.getBookingSteps().get(2);
+
+        UUID flightExtId = stubSuccessfulBooking(flightStep);
+        stubFailedBooking(hotelStep);
+        stubFailedBooking(insuranceStep);
+
+        service.orchestrate(orderId);
+
+        assertEquals(OrderStatus.CANCELLED, order.getStatus());
+        assertEquals(BookingStatus.CANCELLED, flightStep.getStatus());
+        assertEquals(BookingStatus.FAILED, hotelStep.getStatus());
+        assertEquals(BookingStatus.FAILED, insuranceStep.getStatus());
+        assertEquals(List.of(flightExtId),
+                clients.get(BookingType.FLIGHT).cancellationRequests().stream().map(CancelBookingRequest::bookingId).toList());
     }
 
     private PartialFailure orchestratePartialFailure() {

@@ -1,10 +1,9 @@
 package com.tamada.travel.orchestrator.service.orchestration;
 
-import com.fasterxml.jackson.databind.ObjectMapper;
-import com.tamada.travel.orchestrator.client.BookingClient;
 import com.tamada.travel.orchestrator.client.BookingClientRegistry;
 import com.tamada.travel.orchestrator.client.dto.CancelBookingRequest;
 import com.tamada.travel.orchestrator.client.dto.CancelBookingResponse;
+import com.tamada.travel.orchestrator.config.SagaCompensationProperties;
 import com.tamada.travel.orchestrator.exception.ExternalBookingException;
 import com.tamada.travel.orchestrator.exception.InvalidBookingDataException;
 import com.tamada.travel.orchestrator.exception.InvalidStateTransitionException;
@@ -14,15 +13,17 @@ import com.tamada.travel.orchestrator.model.BookingStep;
 import com.tamada.travel.orchestrator.model.BookingType;
 import com.tamada.travel.orchestrator.model.CompositeOrder;
 import com.tamada.travel.orchestrator.model.OrderStatus;
+import com.tamada.travel.orchestrator.observability.SagaMetrics;
 import com.tamada.travel.orchestrator.repository.CompositeOrderRepository;
+import com.tamada.travel.orchestrator.service.OutboxService;
 import com.tamada.travel.orchestrator.service.error.StepErrorMapper;
 import com.tamada.travel.orchestrator.service.error.UserErrorMessageResolver;
 import com.tamada.travel.orchestrator.service.sse.OrderSseService;
 import lombok.extern.slf4j.Slf4j;
-import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.stereotype.Component;
 import org.springframework.transaction.support.TransactionTemplate;
 
+import java.time.Duration;
 import java.util.List;
 import java.util.Objects;
 import java.util.UUID;
@@ -31,7 +32,8 @@ import java.util.function.Supplier;
 /**
  * Координатор компенсационных транзакций (Saga Compensator).
  * Отвечает за вызов внешних эндпоинтов /cancel в обратном порядке для подтвержденных шагов,
- * сохранение причин отмены, запись истории операций и отправку SSE-событий.
+ * сохранение причин отмены, запись истории операций, атомарную фиксацию события ORDER_CANCELLED в Outbox
+ * и отправку SSE-событий после коммита транзакций.
  */
 @Component
 @Slf4j
@@ -44,50 +46,9 @@ public class SagaCompensator {
     private final UserErrorMessageResolver errorMessageResolver;
     private final OrderSseService sseService;
     private final StepErrorMapper stepErrorMapper;
-    private final com.tamada.travel.orchestrator.observability.SagaMetrics metrics;
-    private final com.tamada.travel.orchestrator.config.SagaCompensationProperties compensationProperties;
-    private org.springframework.context.ApplicationEventPublisher eventPublisher;
-
-    @Autowired
-    public SagaCompensator(
-            BookingClientRegistry clientRegistry,
-            StepResponseValidator responseValidator,
-            CompositeOrderRepository repository,
-            TransactionTemplate transactionTemplate,
-            @Autowired(required = false) UserErrorMessageResolver errorMessageResolver,
-            @Autowired(required = false) OrderSseService sseService,
-            @Autowired(required = false) StepErrorMapper stepErrorMapper,
-            @Autowired(required = false) com.tamada.travel.orchestrator.observability.SagaMetrics metrics,
-            @Autowired(required = false) org.springframework.context.ApplicationEventPublisher eventPublisher,
-            @Autowired(required = false) com.tamada.travel.orchestrator.config.SagaCompensationProperties compensationProperties
-    ) {
-        this.clientRegistry = Objects.requireNonNull(clientRegistry, "clientRegistry must not be null");
-        this.responseValidator = Objects.requireNonNull(responseValidator, "responseValidator must not be null");
-        this.repository = Objects.requireNonNull(repository, "repository must not be null");
-        this.transactionTemplate = Objects.requireNonNull(transactionTemplate, "transactionTemplate must not be null");
-        this.errorMessageResolver = errorMessageResolver != null ? errorMessageResolver : new UserErrorMessageResolver();
-        this.sseService = sseService;
-        this.stepErrorMapper = stepErrorMapper != null
-                ? stepErrorMapper
-                : new StepErrorMapper(this.errorMessageResolver, new ObjectMapper());
-        this.metrics = metrics;
-        this.eventPublisher = eventPublisher;
-        this.compensationProperties = compensationProperties;
-    }
-
-    public SagaCompensator(
-            BookingClientRegistry clientRegistry,
-            StepResponseValidator responseValidator,
-            CompositeOrderRepository repository,
-            TransactionTemplate transactionTemplate,
-            @Autowired(required = false) UserErrorMessageResolver errorMessageResolver,
-            @Autowired(required = false) OrderSseService sseService,
-            @Autowired(required = false) StepErrorMapper stepErrorMapper,
-            @Autowired(required = false) com.tamada.travel.orchestrator.observability.SagaMetrics metrics,
-            @Autowired(required = false) org.springframework.context.ApplicationEventPublisher eventPublisher
-    ) {
-        this(clientRegistry, responseValidator, repository, transactionTemplate, errorMessageResolver, sseService, stepErrorMapper, metrics, eventPublisher, null);
-    }
+    private final SagaMetrics metrics;
+    private final OutboxService outboxService;
+    private final SagaCompensationProperties compensationProperties;
 
     public SagaCompensator(
             BookingClientRegistry clientRegistry,
@@ -97,51 +58,20 @@ public class SagaCompensator {
             UserErrorMessageResolver errorMessageResolver,
             OrderSseService sseService,
             StepErrorMapper stepErrorMapper,
-            com.tamada.travel.orchestrator.observability.SagaMetrics metrics
+            SagaMetrics metrics,
+            OutboxService outboxService,
+            SagaCompensationProperties compensationProperties
     ) {
-        this(clientRegistry, responseValidator, repository, transactionTemplate, errorMessageResolver, sseService, stepErrorMapper, metrics, null);
-    }
-
-    public SagaCompensator(
-            BookingClientRegistry clientRegistry,
-            StepResponseValidator responseValidator,
-            CompositeOrderRepository repository,
-            TransactionTemplate transactionTemplate,
-            UserErrorMessageResolver errorMessageResolver,
-            OrderSseService sseService,
-            StepErrorMapper stepErrorMapper
-    ) {
-        this(clientRegistry, responseValidator, repository, transactionTemplate, errorMessageResolver, sseService, stepErrorMapper, null);
-    }
-
-    public SagaCompensator(
-            BookingClientRegistry clientRegistry,
-            StepResponseValidator responseValidator,
-            CompositeOrderRepository repository,
-            TransactionTemplate transactionTemplate,
-            UserErrorMessageResolver errorMessageResolver,
-            OrderSseService sseService,
-            ObjectMapper objectMapper
-    ) {
-        this(
-                clientRegistry,
-                responseValidator,
-                repository,
-                transactionTemplate,
-                errorMessageResolver,
-                sseService,
-                new StepErrorMapper(errorMessageResolver != null ? errorMessageResolver : new UserErrorMessageResolver(), objectMapper)
-        );
-    }
-
-    public SagaCompensator(
-            BookingClientRegistry clientRegistry,
-            StepResponseValidator responseValidator,
-            CompositeOrderRepository repository,
-            TransactionTemplate transactionTemplate
-    ) {
-        this(clientRegistry, responseValidator, repository, transactionTemplate,
-                new UserErrorMessageResolver(), null, (StepErrorMapper) null);
+        this.clientRegistry = clientRegistry;
+        this.responseValidator = responseValidator;
+        this.repository = repository;
+        this.transactionTemplate = transactionTemplate;
+        this.errorMessageResolver = errorMessageResolver;
+        this.sseService = sseService;
+        this.stepErrorMapper = stepErrorMapper;
+        this.metrics = metrics;
+        this.outboxService = outboxService;
+        this.compensationProperties = compensationProperties;
     }
 
     public CompositeOrder cancelConfirmedSteps(
@@ -181,7 +111,7 @@ public class SagaCompensator {
         );
 
         if (commands.isEmpty() && !cancelOrderWithoutConfirmedSteps) {
-            return findOrder(orderId);
+            return inTransaction(() -> initializeAssociations(findOrder(orderId)));
         }
 
         ExternalBookingException firstException = null;
@@ -205,10 +135,14 @@ public class SagaCompensator {
             throw firstException;
         }
 
-        return inTransaction(() -> {
+        String finalOrderFailureReason = failureReason != null ? failureReason : "Отменено пользователем";
+        String finalOrderUserMessage = failureUserMessage != null
+                ? errorMessageResolver.resolveOrderFailureMessage(failedStepType, failureUserMessage)
+                : "Заказ успешно отменен пользователем.";
+
+        CompositeOrder cancelledOrder = inTransaction(() -> {
             CompositeOrder order = findOrder(orderId);
 
-            // Обрабатываем неначатые (PENDING) шаги, если это ручная отмена
             if (failedStepType == null) {
                 for (BookingStep step : order.getBookingSteps()) {
                     if (step.getStatus() == BookingStatus.PENDING) {
@@ -220,11 +154,6 @@ public class SagaCompensator {
                     }
                 }
             }
-
-            String finalOrderFailureReason = failureReason != null ? failureReason : "Отменено пользователем";
-            String finalOrderUserMessage = failureUserMessage != null
-                    ? errorMessageResolver.resolveOrderFailureMessage(failedStepType, failureUserMessage)
-                    : "Заказ успешно отменен пользователем.";
 
             order.cancel(finalOrderFailureReason, finalOrderUserMessage);
 
@@ -241,21 +170,28 @@ public class SagaCompensator {
                     finalOrderFailureReason
             );
 
-            if (sseService != null) {
-                sseService.publishOrderCancelled(orderId, finalOrderFailureReason, finalOrderUserMessage);
+            initializeAssociations(order);
+            if (outboxService != null) {
+                outboxService.saveOrderCancelledEvent(order);
             }
-
-            if (eventPublisher != null) {
-                eventPublisher.publishEvent(new com.tamada.travel.orchestrator.event.OrderStatusChangedEvent(
-                        orderId,
-                        OrderStatus.CANCELLED,
-                        finalOrderFailureReason,
-                        finalOrderUserMessage
-                ));
-            }
-
             return order;
         });
+
+        if (metrics != null) {
+            metrics.incrementOrderCounter(OrderStatus.CANCELLED);
+            if (cancelledOrder.getCreatedAt() != null) {
+                metrics.recordOrderDuration(
+                        OrderStatus.CANCELLED,
+                        Duration.between(cancelledOrder.getCreatedAt(), java.time.Instant.now())
+                );
+            }
+        }
+
+        if (sseService != null) {
+            sseService.publishOrderCancelled(orderId, finalOrderFailureReason, finalOrderUserMessage);
+        }
+
+        return cancelledOrder;
     }
 
     private List<CancellationCommand> startCancellation(
@@ -340,12 +276,15 @@ public class SagaCompensator {
             );
         }
 
+        long startNanos = System.nanoTime();
+        boolean cancelSucceeded = false;
         try {
             CancelBookingResponse response = clientRegistry.cancel(
                     command.type(),
                     new CancelBookingRequest(command.externalBookingId())
             );
             responseValidator.validateCancellationResponse(command.externalBookingId(), response);
+            cancelSucceeded = true;
         } catch (ExternalBookingException exception) {
             log.warn(
                     "External cancellation failed: orderId={}, bookingStepId={}, "
@@ -377,6 +316,15 @@ public class SagaCompensator {
             });
 
             throw exception;
+        } finally {
+            if (metrics != null) {
+                metrics.recordBookingClientDuration(
+                        command.type(),
+                        "cancel",
+                        cancelSucceeded,
+                        Duration.ofNanos(Math.max(0L, System.nanoTime() - startNanos))
+                );
+            }
         }
 
         inTransaction(() -> {
@@ -412,17 +360,23 @@ public class SagaCompensator {
                     compUserMsg
             );
         }
+    }
 
-        if (eventPublisher != null) {
-            eventPublisher.publishEvent(new com.tamada.travel.orchestrator.event.BookingStepCancelledEvent(
-                    orderId,
-                    command.stepId(),
-                    command.type(),
-                    BookingStatus.CANCELLED,
-                    compReason,
-                    compUserMsg
-            ));
+    private CompositeOrder initializeAssociations(CompositeOrder order) {
+        if (order.getPassengers() != null) {
+            order.getPassengers().size();
         }
+        if (order.getOperationHistory() != null) {
+            order.getOperationHistory().size();
+        }
+        if (order.getBookingSteps() != null) {
+            for (BookingStep step : order.getBookingSteps()) {
+                if (step.getRooms() != null) {
+                    step.getRooms().size();
+                }
+            }
+        }
+        return order;
     }
 
     private BookingStep findBookingStep(UUID orderId, UUID stepId) {

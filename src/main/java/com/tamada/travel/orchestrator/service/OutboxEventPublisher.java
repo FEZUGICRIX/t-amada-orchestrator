@@ -7,9 +7,10 @@ import com.tamada.travel.orchestrator.observability.SagaMetrics;
 import com.tamada.travel.orchestrator.repository.OutboxRepository;
 import io.micrometer.core.instrument.Gauge;
 import lombok.extern.slf4j.Slf4j;
+import net.javacrumbs.shedlock.core.LockAssert;
+import net.javacrumbs.shedlock.spring.annotation.SchedulerLock;
 import org.apache.kafka.clients.producer.ProducerRecord;
 import org.apache.kafka.common.header.internals.RecordHeader;
-import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.data.domain.PageRequest;
 import org.springframework.data.domain.Pageable;
 import org.springframework.data.domain.Slice;
@@ -21,29 +22,36 @@ import org.springframework.transaction.annotation.Transactional;
 import org.springframework.transaction.support.TransactionTemplate;
 
 import java.nio.charset.StandardCharsets;
+import java.time.Clock;
+import java.time.Duration;
 import java.time.Instant;
 import java.util.ArrayList;
 import java.util.EnumMap;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
-import java.util.Objects;
+import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.TimeUnit;
-import java.util.concurrent.atomic.AtomicBoolean;
 
 /**
  * Фоновый воркер публикации Outbox-событий в Apache Kafka (Transactional Outbox Pattern).
  * <p>
- * Каждые несколько секунд вычитывает пачку сообщений со статусом PENDING из таблицы outbox_messages
- * через {@link Slice} (без {@code SELECT count(*)}) и отправляет их в брокер сообщений Kafka
- * (с сохранением aggregateId в качестве ключа партиционирования для гарантии строгого порядка доставки).
+ * Координация между распределёнными репликами оркестратора обеспечивается через ShedLock
+ * ({@code @SchedulerLock(name = "outboxPublishingLock", ...)}) без пессимистичной блокировки строк БД.
  * <p>
- * После обработки пачки обновляет статусы всех обработанных записей пакетным запросом:
- * SENT при успешной отправке, DEAD_LETTER или FAILED при ошибке.
+ * Ключевые гарантии:
+ * <ul>
+ *     <li>Выборка через {@link Slice} без лишнего {@code SELECT count(*)};</li>
+ *     <li>Изоляция ошибок по {@code aggregateId}: сбой события заказа A приостанавливает только события заказа A,
+ *     не вызывая глобального Head-of-Line blocking для остальных заказов;</li>
+ *     <li>Контролируемый exponential backoff при временных сбоях Kafka: перевод в DLQ или {@code FAILED}
+ *     происходит только после исчерпания {@code maxRetries}.</li>
+ * </ul>
  */
 @Service
 @Slf4j
-public class OutboxEventPublisher implements OutboxPublisher {
+public class OutboxEventPublisher {
 
     private static final int MAX_BATCHES_PER_RUN = 20;
 
@@ -52,21 +60,33 @@ public class OutboxEventPublisher implements OutboxPublisher {
     private final OutboxKafkaProperties properties;
     private final SagaMetrics metrics;
     private final TransactionTemplate transactionTemplate;
-    private final AtomicBoolean isPublishing = new AtomicBoolean(false);
+    private final Clock clock;
 
-    @Autowired
     public OutboxEventPublisher(
             OutboxRepository outboxRepository,
-            @Autowired(required = false) KafkaTemplate<String, String> kafkaTemplate,
+            KafkaTemplate<String, String> kafkaTemplate,
             OutboxKafkaProperties properties,
-            @Autowired(required = false) SagaMetrics metrics,
-            @Autowired(required = false) TransactionTemplate transactionTemplate
+            SagaMetrics metrics,
+            TransactionTemplate transactionTemplate
     ) {
-        this.outboxRepository = Objects.requireNonNull(outboxRepository, "outboxRepository must not be null");
+        this(outboxRepository, kafkaTemplate, properties, metrics, transactionTemplate, Clock.systemUTC());
+    }
+
+    @org.springframework.beans.factory.annotation.Autowired
+    public OutboxEventPublisher(
+            OutboxRepository outboxRepository,
+            KafkaTemplate<String, String> kafkaTemplate,
+            OutboxKafkaProperties properties,
+            SagaMetrics metrics,
+            TransactionTemplate transactionTemplate,
+            Clock clock
+    ) {
+        this.outboxRepository = outboxRepository;
         this.kafkaTemplate = kafkaTemplate;
-        this.properties = Objects.requireNonNull(properties, "properties must not be null");
+        this.properties = properties;
         this.metrics = metrics;
         this.transactionTemplate = transactionTemplate;
+        this.clock = clock != null ? clock : Clock.systemUTC();
 
         if (metrics != null && metrics.getRegistry() != null) {
             Gauge.builder("orchestrator.outbox.pending.backlog", outboxRepository,
@@ -76,110 +96,73 @@ public class OutboxEventPublisher implements OutboxPublisher {
         }
     }
 
-    public OutboxEventPublisher(
-            OutboxRepository outboxRepository,
-            KafkaTemplate<String, String> kafkaTemplate,
-            OutboxKafkaProperties properties,
-            SagaMetrics metrics
-    ) {
-        this(outboxRepository, kafkaTemplate, properties, metrics, null);
-    }
-
-    public OutboxEventPublisher(
-            OutboxRepository outboxRepository,
-            KafkaTemplate<String, String> kafkaTemplate,
-            OutboxKafkaProperties properties
-    ) {
-        this(outboxRepository, kafkaTemplate, properties, null, null);
-    }
-
     @Scheduled(
             fixedDelayString = "${outbox.publisher.fixed-delay:2s}",
             initialDelayString = "${outbox.publisher.initial-delay:1s}"
+    )
+    @SchedulerLock(
+            name = "outboxPublishingLock",
+            lockAtLeastFor = "${outbox.publisher.lock-at-least-for:PT0S}",
+            lockAtMostFor = "${outbox.publisher.lock-at-most-for:PT2M}"
     )
     public void scheduledPublish() {
         if (!properties.enabled() || kafkaTemplate == null) {
             return;
         }
+        LockAssert.assertLocked();
         publishPendingEvents();
     }
 
-    @Override
     public int publishPendingEvents() {
-        if (!isPublishing.compareAndSet(false, true)) {
-            log.debug("Outbox publishing is already in progress, skipping trigger");
-            return 0;
-        }
+        int totalPublished = 0;
+        int batchCount = 0;
+        Set<String> failedAggregates = new HashSet<>();
 
-        try {
-            int totalPublished = 0;
-            int batchCount = 0;
-
-            while (batchCount < MAX_BATCHES_PER_RUN) {
-                Slice<OutboxMessage> pendingSlice = fetchPendingBatch(properties.batchSize());
-                if (pendingSlice == null || !pendingSlice.hasContent()) {
-                    break;
-                }
-
-                List<OutboxMessage> pendingMessages = pendingSlice.getContent();
-                batchCount++;
-                log.debug("Found {} pending outbox message(s) to publish (batch {}/{}, limit={}, hasNext={})",
-                        pendingMessages.size(), batchCount, MAX_BATCHES_PER_RUN, properties.batchSize(), pendingSlice.hasNext());
-
-                int batchPublished = publishBatch(pendingMessages);
-                totalPublished += batchPublished;
-
-                if (batchPublished < pendingMessages.size() || !pendingSlice.hasNext()) {
-                    break;
-                }
+        while (batchCount < MAX_BATCHES_PER_RUN) {
+            Slice<OutboxMessage> pendingSlice = fetchPendingBatch(properties.batchSize());
+            if (pendingSlice == null || !pendingSlice.hasContent()) {
+                break;
             }
 
-            return totalPublished;
-        } finally {
-            isPublishing.set(false);
+            List<OutboxMessage> pendingMessages = pendingSlice.getContent();
+            batchCount++;
+            log.debug("Found {} pending outbox message(s) to publish (batch {}/{}, limit={}, hasNext={})",
+                    pendingMessages.size(), batchCount, MAX_BATCHES_PER_RUN, properties.batchSize(), pendingSlice.hasNext());
+
+            int batchPublished = publishBatch(pendingMessages, failedAggregates);
+            totalPublished += batchPublished;
+
+            if (batchPublished == 0 || !pendingSlice.hasNext()) {
+                break;
+            }
         }
+
+        return totalPublished;
     }
 
     protected Slice<OutboxMessage> fetchPendingBatch(int batchSize) {
-        if (transactionTemplate != null) {
-            return transactionTemplate.execute(status -> doFetchPendingBatch(batchSize));
-        }
-        return doFetchPendingBatch(batchSize);
-    }
-
-    private Slice<OutboxMessage> doFetchPendingBatch(int batchSize) {
         Pageable pageable = PageRequest.of(0, batchSize);
-        try {
-            List<OutboxMessage> locked = outboxRepository.findAndLockPendingMessages(
-                    OutboxStatus.PENDING.name(),
-                    batchSize + 1
-            );
-            if (locked != null && !locked.isEmpty()) {
-                boolean hasNext = locked.size() > batchSize;
-                List<OutboxMessage> content = hasNext
-                        ? new ArrayList<>(locked.subList(0, batchSize))
-                        : locked;
-                return new SliceImpl<>(content, pageable, hasNext);
-            }
-        } catch (Exception ex) {
-            log.trace("Native skip locked query not supported or mocked, using standard repository lookup: {}", ex.getMessage());
-        }
-        Slice<OutboxMessage> slice = outboxRepository.findByStatusOrderByCreatedAtAsc(OutboxStatus.PENDING, pageable);
+        Slice<OutboxMessage> slice = outboxRepository.findReadyPendingMessages(Instant.now(clock), pageable);
         return slice != null ? slice : new SliceImpl<>(List.of(), pageable, false);
     }
 
-    private int publishBatch(List<OutboxMessage> pendingMessages) {
+    private int publishBatch(List<OutboxMessage> pendingMessages, Set<String> failedAggregates) {
         List<OutboxMessage> processedMessages = new ArrayList<>(pendingMessages.size());
         int batchPublished = 0;
 
         for (OutboxMessage message : pendingMessages) {
-            boolean sent = sendAndMarkStatus(message);
+            String aggregateId = message.getAggregateId();
+            if (aggregateId != null && failedAggregates.contains(aggregateId)) {
+                // Skip subsequent events for the same aggregate to preserve strict per-order FIFO ordering
+                continue;
+            }
+
+            boolean sent = sendAndUpdateState(message);
             processedMessages.add(message);
             if (sent) {
                 batchPublished++;
-            } else {
-                // Stop batch on failure to preserve event ordering for subsequent events
-                break;
+            } else if (aggregateId != null) {
+                failedAggregates.add(aggregateId);
             }
         }
 
@@ -187,24 +170,26 @@ public class OutboxEventPublisher implements OutboxPublisher {
         return batchPublished;
     }
 
-    @Override
     public boolean publishSingleMessage(OutboxMessage message) {
-        boolean sent = sendAndMarkStatus(message);
+        boolean sent = sendAndUpdateState(message);
         saveMessageStatuses(List.of(message));
         return sent;
     }
 
-    private boolean sendAndMarkStatus(OutboxMessage message) {
+    private boolean sendAndUpdateState(OutboxMessage message) {
         if (kafkaTemplate == null) {
-            log.warn("KafkaTemplate is not configured, marking outbox message id={} as FAILED", message.getId());
-            message.markFailed();
+            String error = "KafkaTemplate is not configured";
+            log.warn("{}, marking outbox message id={} as FAILED", error, message.getId());
+            message.markFailed(error);
+            if (metrics != null) {
+                metrics.incrementOutboxFailed(message.getEventType());
+            }
             return false;
         }
 
         String topic = properties.topic();
         String key = message.getAggregateId();
         String payload = message.getPayload();
-
         ProducerRecord<String, String> record = buildProducerRecord(topic, key, payload, message);
 
         try {
@@ -217,14 +202,42 @@ public class OutboxEventPublisher implements OutboxPublisher {
                     message.getId(), message.getEventType(), key, topic);
             return true;
         } catch (Exception e) {
-            log.error("Failed to publish outbox event id={} to Kafka topic {}: {}", message.getId(), topic, e.getMessage());
+            if (e instanceof InterruptedException) {
+                Thread.currentThread().interrupt();
+            }
+            String errorMsg = e.getMessage() != null ? e.getMessage() : e.getClass().getSimpleName();
+            int nextAttempt = message.getRetryCount() + 1;
+
+            if (nextAttempt < properties.maxRetries()) {
+                Duration backoff = computeBackoff(nextAttempt);
+                Instant nextRetryAt = Instant.now(clock).plus(backoff);
+                message.scheduleRetry(nextRetryAt, errorMsg);
+                log.warn("Failed to publish outbox event id={} (attempt {}/{}), scheduled retry at {}: {}",
+                        message.getId(), nextAttempt, properties.maxRetries(), nextRetryAt, errorMsg);
+                return false;
+            }
+
+            log.error("Exhausted {} retry attempts for outbox event id={} on topic {}: {}",
+                    properties.maxRetries(), message.getId(), topic, errorMsg);
+
             if (properties.dlqEnabled()) {
-                forwardToDeadLetterQueue(message, record, e);
+                forwardToDeadLetterQueue(message, record, e, errorMsg);
             } else {
-                message.markFailed();
+                message.markFailed(errorMsg);
+                if (metrics != null) {
+                    metrics.incrementOutboxFailed(message.getEventType());
+                }
             }
             return false;
         }
+    }
+
+    private Duration computeBackoff(int attempt) {
+        long baseMillis = Math.max(100L, properties.retryInitialDelay().toMillis());
+        long maxMillis = Math.max(baseMillis, properties.retryMaxDelay().toMillis());
+        long shift = Math.min(attempt - 1, 10);
+        long computed = baseMillis * (1L << shift);
+        return Duration.ofMillis(Math.min(computed, maxMillis));
     }
 
     private ProducerRecord<String, String> buildProducerRecord(
@@ -266,52 +279,68 @@ public class OutboxEventPublisher implements OutboxPublisher {
     }
 
     private void doSaveMessageStatuses(List<OutboxMessage> messages) {
-        Map<OutboxStatus, List<UUID>> idsByStatus = new EnumMap<>(OutboxStatus.class);
+        Map<OutboxStatus, List<UUID>> terminalIdsByStatus = new EnumMap<>(OutboxStatus.class);
         Map<OutboxStatus, Instant> processedAtByStatus = new EnumMap<>(OutboxStatus.class);
-        List<OutboxMessage> withoutIds = new ArrayList<>();
+        List<OutboxMessage> individualSaves = new ArrayList<>();
 
         for (OutboxMessage message : messages) {
             if (message.getId() == null) {
-                withoutIds.add(message);
+                individualSaves.add(message);
                 continue;
             }
-            idsByStatus.computeIfAbsent(message.getStatus(), ignored -> new ArrayList<>())
-                    .add(message.getId());
-            if (message.getProcessedAt() != null) {
-                processedAtByStatus.putIfAbsent(message.getStatus(), message.getProcessedAt());
+            if (message.getStatus() == OutboxStatus.SENT) {
+                terminalIdsByStatus.computeIfAbsent(OutboxStatus.SENT, ignored -> new ArrayList<>())
+                        .add(message.getId());
+                if (message.getProcessedAt() != null) {
+                    processedAtByStatus.putIfAbsent(OutboxStatus.SENT, message.getProcessedAt());
+                }
+            } else {
+                // Retry schedules (PENDING with retryCount/nextRetryAt/lastError), FAILED, DEAD_LETTER
+                // persist full error/retry metadata via saveAll
+                individualSaves.add(message);
             }
         }
 
-        for (Map.Entry<OutboxStatus, List<UUID>> entry : idsByStatus.entrySet()) {
+        for (Map.Entry<OutboxStatus, List<UUID>> entry : terminalIdsByStatus.entrySet()) {
             OutboxStatus status = entry.getKey();
-            Instant processedAt = processedAtByStatus.getOrDefault(status, Instant.now());
+            Instant processedAt = processedAtByStatus.getOrDefault(status, Instant.now(clock));
             outboxRepository.updateStatusByIds(entry.getValue(), status, processedAt);
         }
 
-        if (!withoutIds.isEmpty()) {
-            outboxRepository.saveAll(withoutIds);
+        if (!individualSaves.isEmpty()) {
+            outboxRepository.saveAll(individualSaves);
         }
     }
 
-    private void forwardToDeadLetterQueue(OutboxMessage message, ProducerRecord<String, String> originalRecord, Exception failure) {
+    private void forwardToDeadLetterQueue(
+            OutboxMessage message,
+            ProducerRecord<String, String> originalRecord,
+            Exception failure,
+            String errorMsg
+    ) {
         String dlqTopic = properties.dlqTopic();
         ProducerRecord<String, String> dlqRecord = new ProducerRecord<>(dlqTopic, originalRecord.key(), originalRecord.value());
         originalRecord.headers().forEach(h -> dlqRecord.headers().add(h));
         dlqRecord.headers().add(new RecordHeader("x-original-topic", properties.topic().getBytes(StandardCharsets.UTF_8)));
-        String exMsg = failure.getMessage() != null ? failure.getMessage() : failure.getClass().getSimpleName();
-        dlqRecord.headers().add(new RecordHeader("x-exception-message", exMsg.getBytes(StandardCharsets.UTF_8)));
-        dlqRecord.headers().add(new RecordHeader("x-failed-at", Instant.now().toString().getBytes(StandardCharsets.UTF_8)));
+        dlqRecord.headers().add(new RecordHeader("x-exception-message", errorMsg.getBytes(StandardCharsets.UTF_8)));
+        dlqRecord.headers().add(new RecordHeader("x-failed-at", Instant.now(clock).toString().getBytes(StandardCharsets.UTF_8)));
 
         try {
             kafkaTemplate.send(dlqRecord).get(properties.sendTimeout().toMillis(), TimeUnit.MILLISECONDS);
-            message.markDeadLetter();
+            message.markDeadLetter(errorMsg);
             if (metrics != null) {
                 metrics.incrementOutboxDlq(message.getEventType());
             }
             log.warn("Routed failed outbox event id={} to DLQ topic {}", message.getId(), dlqTopic);
         } catch (Exception dlqEx) {
+            if (dlqEx instanceof InterruptedException) {
+                Thread.currentThread().interrupt();
+            }
             log.error("Failed to forward outbox event id={} to DLQ topic {}: {}", message.getId(), dlqTopic, dlqEx.getMessage());
-            message.markFailed();
+            message.markFailed("Primary: " + errorMsg + " | DLQ: " + dlqEx.getMessage());
+            if (metrics != null) {
+                metrics.incrementOutboxFailed(message.getEventType());
+            }
         }
     }
 }

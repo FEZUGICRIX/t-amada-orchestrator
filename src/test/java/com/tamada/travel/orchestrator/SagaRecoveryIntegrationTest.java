@@ -1,7 +1,5 @@
 package com.tamada.travel.orchestrator;
 
-import com.fasterxml.jackson.databind.ObjectMapper;
-import com.fasterxml.jackson.datatype.jsr310.JavaTimeModule;
 import com.tamada.travel.orchestrator.client.BookingClient;
 import com.tamada.travel.orchestrator.client.BookingClientRegistry;
 import com.tamada.travel.orchestrator.client.RestBookingClient;
@@ -17,11 +15,13 @@ import com.tamada.travel.orchestrator.repository.OutboxRepository;
 import com.tamada.travel.orchestrator.service.BookingOrchestrationService;
 import com.tamada.travel.orchestrator.service.CompositeOrderService;
 import com.tamada.travel.orchestrator.service.OutboxService;
+import com.tamada.travel.orchestrator.service.error.StepErrorMapper;
 import com.tamada.travel.orchestrator.service.error.UserErrorMessageResolver;
 import com.tamada.travel.orchestrator.service.mapper.OrderMapper;
 import com.tamada.travel.orchestrator.service.orchestration.SagaCompensator;
 import com.tamada.travel.orchestrator.service.orchestration.SagaExecutionLock;
 import com.tamada.travel.orchestrator.service.orchestration.SagaRecoveryWorker;
+import com.tamada.travel.orchestrator.service.orchestration.SagaWatchdogService;
 import com.tamada.travel.orchestrator.service.orchestration.StepExecutor;
 import com.tamada.travel.orchestrator.service.orchestration.StepResponseValidator;
 import com.tamada.travel.orchestrator.service.validation.OrderValidator;
@@ -40,6 +40,7 @@ import org.springframework.transaction.TransactionStatus;
 import org.springframework.transaction.support.SimpleTransactionStatus;
 import org.springframework.transaction.support.TransactionTemplate;
 import org.springframework.web.client.RestClient;
+import tools.jackson.databind.json.JsonMapper;
 
 import java.lang.reflect.Proxy;
 import java.net.URI;
@@ -109,11 +110,15 @@ class SagaRecoveryIntegrationTest {
 
         StepResponseValidator validator = new StepResponseValidator();
         UserErrorMessageResolver resolver = new UserErrorMessageResolver();
-        ObjectMapper objectMapper = new ObjectMapper().registerModule(new JavaTimeModule());
+        JsonMapper jsonMapper = JsonMapper.builder().build();
+        StepErrorMapper stepErrorMapper = new StepErrorMapper(resolver, jsonMapper);
+
+        OutboxRepository outboxRepository = createOutboxRepositoryProxy();
+        OutboxService outboxService = new OutboxService(outboxRepository, jsonMapper);
 
         StepExecutor stepExecutor = new StepExecutor(registry, validator, repository, transactionTemplate);
         SagaCompensator compensator = new SagaCompensator(
-                registry, validator, repository, transactionTemplate, resolver, null, objectMapper
+                registry, validator, repository, transactionTemplate, resolver, null, stepErrorMapper, null, outboxService, null
         );
         SagaExecutionLock executionLock = new SagaExecutionLock();
 
@@ -125,19 +130,25 @@ class SagaRecoveryIntegrationTest {
                 executionLock,
                 resolver,
                 null,
-                objectMapper
+                stepErrorMapper,
+                null,
+                null,
+                null,
+                outboxService,
+                Runnable::run
         );
-
-        OutboxRepository outboxRepository = createOutboxRepositoryProxy();
-        OutboxService outboxService = new OutboxService(outboxRepository, objectMapper);
+        orchestrationService.setPartialCompensationEnabled(false);
 
         CompositeOrderService orderService = new CompositeOrderService(
                 repository,
                 orchestrationService,
                 outboxService,
                 new OrderValidator(),
-                new OrderMapper(),
+                new OrderMapper(jsonMapper),
                 null,
+                null,
+                Runnable::run,
+                compensator,
                 null
         );
 
@@ -148,7 +159,12 @@ class SagaRecoveryIntegrationTest {
                 Duration.ofSeconds(60)
         );
 
-        recoveryWorker = new SagaRecoveryWorker(repository, orderService, properties, clock);
+        recoveryWorker = new SagaRecoveryWorker(
+                orderService,
+                properties,
+                clock,
+                new SagaWatchdogService(repository, orderService, clock)
+        );
     }
 
     @Test

@@ -6,6 +6,7 @@ import jakarta.persistence.EnumType;
 import jakarta.persistence.Enumerated;
 import jakarta.persistence.Id;
 import jakarta.persistence.Table;
+import jakarta.persistence.Version;
 import lombok.Getter;
 import lombok.NoArgsConstructor;
 import lombok.Setter;
@@ -48,6 +49,10 @@ public class IdempotencyRecord {
 
     @Column(name = "locked_until", nullable = false)
     private Instant lockedUntil;
+
+    @Version
+    @Column(nullable = false)
+    private Long version = 0L;
 
     public IdempotencyRecord(
             String key,

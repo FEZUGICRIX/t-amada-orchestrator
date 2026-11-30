@@ -44,7 +44,7 @@ class SagaRecoveryWorkerTest {
     void setUp() {
         clock = Clock.fixed(fixedNow, ZoneId.of("UTC"));
         properties = new SagaRecoveryProperties(true, Duration.ofMinutes(2), Duration.ofSeconds(60), Duration.ofSeconds(60));
-        worker = new SagaRecoveryWorker(repository, orderService, properties, clock);
+        worker = new SagaRecoveryWorker(orderService, properties, clock, new SagaWatchdogService(repository, orderService, clock));
     }
 
     @Test
@@ -107,7 +107,9 @@ class SagaRecoveryWorkerTest {
         SagaRecoveryProperties disabledProps = new SagaRecoveryProperties(
                 false, Duration.ofMinutes(2), Duration.ofSeconds(60), Duration.ofSeconds(60)
         );
-        SagaRecoveryWorker disabledWorker = new SagaRecoveryWorker(repository, orderService, disabledProps, clock);
+        SagaRecoveryWorker disabledWorker = new SagaRecoveryWorker(
+                orderService, disabledProps, clock, new SagaWatchdogService(repository, orderService, clock)
+        );
 
         disabledWorker.onApplicationReady();
         disabledWorker.scheduledRecovery();

@@ -1,6 +1,5 @@
 package com.tamada.travel.orchestrator.observability;
 
-import com.fasterxml.jackson.databind.ObjectMapper;
 import com.tamada.travel.orchestrator.service.idempotency.IdempotencyService;
 import jakarta.servlet.FilterChain;
 import org.junit.jupiter.api.BeforeEach;
@@ -10,6 +9,7 @@ import org.mockito.Mock;
 import org.mockito.junit.jupiter.MockitoExtension;
 import org.springframework.mock.web.MockHttpServletRequest;
 import org.springframework.mock.web.MockHttpServletResponse;
+import tools.jackson.databind.json.JsonMapper;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertTrue;
@@ -28,7 +28,7 @@ class PayloadTooLargeTest {
 
     @BeforeEach
     void setUp() {
-        filter = new IdempotencyFilter(idempotencyService, new ObjectMapper());
+        filter = new IdempotencyFilter(idempotencyService, JsonMapper.builder().build());
     }
 
     @Test

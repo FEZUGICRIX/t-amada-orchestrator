@@ -17,18 +17,24 @@ import com.tamada.travel.orchestrator.model.CompositeOrder;
 import com.tamada.travel.orchestrator.model.OrderStatus;
 import com.tamada.travel.orchestrator.model.PassengerType;
 import com.tamada.travel.orchestrator.repository.CompositeOrderRepository;
+import com.tamada.travel.orchestrator.service.mapper.OrderMapper;
 import com.tamada.travel.orchestrator.service.orchestration.SagaCompensator;
+import com.tamada.travel.orchestrator.service.validation.OrderValidator;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
 import org.mockito.InjectMocks;
 import org.mockito.Mock;
+import org.mockito.Spy;
 import org.mockito.junit.jupiter.MockitoExtension;
+import org.springframework.core.task.SyncTaskExecutor;
+import tools.jackson.databind.json.JsonMapper;
 
 import java.math.BigDecimal;
 import java.time.LocalDate;
 import java.util.List;
 import java.util.Optional;
 import java.util.UUID;
+import java.util.concurrent.Executor;
 
 import static org.junit.jupiter.api.Assertions.*;
 import static org.mockito.ArgumentMatchers.any;
@@ -48,6 +54,15 @@ class CompositeOrderServiceTest {
 
     @Mock
     private SagaCompensator compensator;
+
+    @Spy
+    private OrderValidator validator = new OrderValidator();
+
+    @Spy
+    private OrderMapper orderMapper = new OrderMapper(JsonMapper.builder().build());
+
+    @Spy
+    private Executor sagaTaskExecutor = new SyncTaskExecutor();
 
     @InjectMocks
     private CompositeOrderService service;
@@ -617,6 +632,11 @@ class CompositeOrderServiceTest {
 
         when(repository.findById(orderId)).thenReturn(Optional.of(order));
         when(repository.save(any(CompositeOrder.class))).thenAnswer(invocation -> invocation.getArgument(0));
+        doAnswer(invocation -> {
+            hotelStep.startCancelling();
+            hotelStep.cancel();
+            return null;
+        }).when(compensator).compensateSingleStep(eq(orderId), eq(hotelStepId), any(), any());
 
         ReplaceHotelRequest request = new ReplaceHotelRequest(newHotelId, new BigDecimal("11000.00"));
         OrderResponse response = service.replaceHotel(orderId, request);
@@ -676,14 +696,15 @@ class CompositeOrderServiceTest {
         order.startProcessing();
         step.startProcessing();
         step.confirm(UUID.randomUUID().toString());
+        order.complete();
 
         when(repository.findById(orderId)).thenReturn(Optional.of(order));
-        when(repository.save(any(CompositeOrder.class))).thenAnswer(invocation -> invocation.getArgument(0));
 
         OrderResponse response = service.cancelStep(orderId, stepId);
 
         assertNotNull(response);
         verify(compensator).compensateSingleStep(eq(orderId), eq(stepId), any(), any());
+        verify(repository, never()).save(any());
     }
 
     @Test

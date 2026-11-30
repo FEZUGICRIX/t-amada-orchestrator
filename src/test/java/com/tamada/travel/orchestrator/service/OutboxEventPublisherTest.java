@@ -4,6 +4,7 @@ import com.tamada.travel.orchestrator.config.OutboxKafkaProperties;
 import com.tamada.travel.orchestrator.model.OutboxMessage;
 import com.tamada.travel.orchestrator.model.OutboxStatus;
 import com.tamada.travel.orchestrator.repository.OutboxRepository;
+import net.javacrumbs.shedlock.core.LockAssert;
 import org.apache.kafka.clients.producer.ProducerRecord;
 import org.apache.kafka.clients.producer.RecordMetadata;
 import org.apache.kafka.common.TopicPartition;
@@ -20,8 +21,10 @@ import org.springframework.kafka.core.KafkaTemplate;
 import org.springframework.kafka.support.SendResult;
 import org.springframework.test.util.ReflectionTestUtils;
 
+import java.time.Clock;
 import java.time.Duration;
 import java.time.Instant;
+import java.time.ZoneOffset;
 import java.util.Collection;
 import java.util.List;
 import java.util.UUID;
@@ -34,6 +37,8 @@ import static org.mockito.Mockito.*;
 
 @ExtendWith(MockitoExtension.class)
 class OutboxEventPublisherTest {
+
+    private static final Clock FIXED_CLOCK = Clock.fixed(Instant.parse("2026-11-28T12:00:00Z"), ZoneOffset.UTC);
 
     @Mock
     private OutboxRepository outboxRepository;
@@ -54,9 +59,14 @@ class OutboxEventPublisherTest {
                 10,
                 Duration.ofSeconds(2),
                 Duration.ofSeconds(1),
-                Duration.ofSeconds(2)
+                Duration.ofSeconds(2),
+                Duration.ofMinutes(2),
+                Duration.ZERO,
+                3,
+                Duration.ofSeconds(5),
+                Duration.ofMinutes(5)
         );
-        publisher = new OutboxEventPublisher(outboxRepository, kafkaTemplate, properties);
+        publisher = new OutboxEventPublisher(outboxRepository, kafkaTemplate, properties, null, null, FIXED_CLOCK);
     }
 
     @Test
@@ -65,7 +75,7 @@ class OutboxEventPublisherTest {
         UUID messageId = UUID.randomUUID();
         OutboxMessage message = createMessage(messageId, orderId.toString(), "ORDER_COMPLETED", "{\"orderId\":\"" + orderId + "\"}");
 
-        when(outboxRepository.findByStatusOrderByCreatedAtAsc(eq(OutboxStatus.PENDING), any(Pageable.class)))
+        when(outboxRepository.findReadyPendingMessages(any(Instant.class), any(Pageable.class)))
                 .thenReturn(new SliceImpl<>(List.of(message), PageRequest.of(0, 10), false));
         when(kafkaTemplate.send(any(ProducerRecord.class)))
                 .thenReturn(completedSendFuture("tamada.order-events", orderId.toString(), message.getPayload()));
@@ -100,7 +110,7 @@ class OutboxEventPublisherTest {
         OutboxMessage m2 = createMessage(id2, "order-2", "ORDER_PROCESSING", "{}");
         OutboxMessage m3 = createMessage(id3, "order-3", "ORDER_COMPLETED", "{}");
 
-        when(outboxRepository.findByStatusOrderByCreatedAtAsc(eq(OutboxStatus.PENDING), any(Pageable.class)))
+        when(outboxRepository.findReadyPendingMessages(any(Instant.class), any(Pageable.class)))
                 .thenReturn(new SliceImpl<>(List.of(m1, m2, m3), PageRequest.of(0, 10), false));
         when(kafkaTemplate.send(any(ProducerRecord.class)))
                 .thenReturn(completedSendFuture("tamada.order-events", "order", "{}"));
@@ -119,14 +129,14 @@ class OutboxEventPublisherTest {
                 true, "tamada.order-events", false, "tamada.order-events.DLQ", 2,
                 Duration.ofSeconds(2), Duration.ofSeconds(1), Duration.ofSeconds(2)
         );
-        OutboxEventPublisher smallBatchPublisher = new OutboxEventPublisher(outboxRepository, kafkaTemplate, batchOfTwo);
+        OutboxEventPublisher smallBatchPublisher = new OutboxEventPublisher(outboxRepository, kafkaTemplate, batchOfTwo, null, null, FIXED_CLOCK);
 
         UUID id1 = UUID.randomUUID();
         UUID id2 = UUID.randomUUID();
         OutboxMessage m1 = createMessage(id1, "order-1", "ORDER_CREATED", "{}");
         OutboxMessage m2 = createMessage(id2, "order-2", "ORDER_COMPLETED", "{}");
 
-        when(outboxRepository.findByStatusOrderByCreatedAtAsc(eq(OutboxStatus.PENDING), eq(PageRequest.of(0, 2))))
+        when(outboxRepository.findReadyPendingMessages(any(Instant.class), eq(PageRequest.of(0, 2))))
                 .thenReturn(new SliceImpl<>(List.of(m1, m2), PageRequest.of(0, 2), false));
         when(kafkaTemplate.send(any(ProducerRecord.class)))
                 .thenReturn(completedSendFuture("tamada.order-events", "order", "{}"));
@@ -134,7 +144,7 @@ class OutboxEventPublisherTest {
         int publishedCount = smallBatchPublisher.publishPendingEvents();
 
         assertEquals(2, publishedCount);
-        verify(outboxRepository, times(1)).findByStatusOrderByCreatedAtAsc(eq(OutboxStatus.PENDING), eq(PageRequest.of(0, 2)));
+        verify(outboxRepository, times(1)).findReadyPendingMessages(any(Instant.class), eq(PageRequest.of(0, 2)));
         verify(outboxRepository, times(1)).updateStatusByIds(eq(List.of(id1, id2)), eq(OutboxStatus.SENT), any(Instant.class));
     }
 
@@ -144,14 +154,14 @@ class OutboxEventPublisherTest {
                 true, "tamada.order-events", false, "tamada.order-events.DLQ", 1,
                 Duration.ofSeconds(2), Duration.ofSeconds(1), Duration.ofSeconds(2)
         );
-        OutboxEventPublisher singleBatchPublisher = new OutboxEventPublisher(outboxRepository, kafkaTemplate, batchOfOne);
+        OutboxEventPublisher singleBatchPublisher = new OutboxEventPublisher(outboxRepository, kafkaTemplate, batchOfOne, null, null, FIXED_CLOCK);
 
         UUID id1 = UUID.randomUUID();
         UUID id2 = UUID.randomUUID();
         OutboxMessage m1 = createMessage(id1, "order-1", "ORDER_CREATED", "{}");
         OutboxMessage m2 = createMessage(id2, "order-2", "ORDER_COMPLETED", "{}");
 
-        when(outboxRepository.findByStatusOrderByCreatedAtAsc(eq(OutboxStatus.PENDING), eq(PageRequest.of(0, 1))))
+        when(outboxRepository.findReadyPendingMessages(any(Instant.class), eq(PageRequest.of(0, 1))))
                 .thenReturn(new SliceImpl<>(List.of(m1), PageRequest.of(0, 1), true))
                 .thenReturn(new SliceImpl<>(List.of(m2), PageRequest.of(0, 1), false));
         when(kafkaTemplate.send(any(ProducerRecord.class)))
@@ -160,14 +170,14 @@ class OutboxEventPublisherTest {
         int publishedCount = singleBatchPublisher.publishPendingEvents();
 
         assertEquals(2, publishedCount);
-        verify(outboxRepository, times(2)).findByStatusOrderByCreatedAtAsc(eq(OutboxStatus.PENDING), eq(PageRequest.of(0, 1)));
+        verify(outboxRepository, times(2)).findReadyPendingMessages(any(Instant.class), eq(PageRequest.of(0, 1)));
         verify(outboxRepository).updateStatusByIds(eq(List.of(id1)), eq(OutboxStatus.SENT), any(Instant.class));
         verify(outboxRepository).updateStatusByIds(eq(List.of(id2)), eq(OutboxStatus.SENT), any(Instant.class));
     }
 
     @Test
     void shouldReturnZeroWhenNoPendingMessages() {
-        when(outboxRepository.findByStatusOrderByCreatedAtAsc(eq(OutboxStatus.PENDING), any(Pageable.class)))
+        when(outboxRepository.findReadyPendingMessages(any(Instant.class), any(Pageable.class)))
                 .thenReturn(new SliceImpl<>(List.of(), PageRequest.of(0, 10), false));
 
         int publishedCount = publisher.publishPendingEvents();
@@ -178,45 +188,49 @@ class OutboxEventPublisherTest {
     }
 
     @Test
-    void shouldStopBatchOnKafkaFailureAndBatchUpdateProcessedMessagesOnly() {
-        UUID orderId = UUID.randomUUID();
-        UUID id1 = UUID.randomUUID();
-        UUID id2 = UUID.randomUUID();
-        UUID id3 = UUID.randomUUID();
-        OutboxMessage message1 = createMessage(id1, orderId.toString(), "ORDER_CREATED", "{}");
-        OutboxMessage message2 = createMessage(id2, orderId.toString(), "ORDER_PROCESSING", "{}");
-        OutboxMessage message3 = createMessage(id3, orderId.toString(), "ORDER_COMPLETED", "{}");
+    void shouldPreservePerAggregateFifoOrderingAndNotBlockOtherOrdersOnTransientFailure() {
+        UUID orderA = UUID.randomUUID();
+        UUID orderB = UUID.randomUUID();
 
-        when(outboxRepository.findByStatusOrderByCreatedAtAsc(eq(OutboxStatus.PENDING), any(Pageable.class)))
-                .thenReturn(new SliceImpl<>(List.of(message1, message2, message3), PageRequest.of(0, 10), false));
+        OutboxMessage a1 = createMessage(UUID.randomUUID(), orderA.toString(), "ORDER_CREATED", "{}");
+        OutboxMessage a2 = createMessage(UUID.randomUUID(), orderA.toString(), "ORDER_PROCESSING", "{}");
+        OutboxMessage a3 = createMessage(UUID.randomUUID(), orderA.toString(), "ORDER_COMPLETED", "{}");
+        OutboxMessage b1 = createMessage(UUID.randomUUID(), orderB.toString(), "ORDER_CREATED", "{}");
+
+        when(outboxRepository.findReadyPendingMessages(any(Instant.class), any(Pageable.class)))
+                .thenReturn(new SliceImpl<>(List.of(a1, a2, a3, b1), PageRequest.of(0, 10), false));
 
         CompletableFuture<SendResult<String, String>> failedFuture = new CompletableFuture<>();
-        failedFuture.completeExceptionally(new RuntimeException("Kafka broker down"));
+        failedFuture.completeExceptionally(new RuntimeException("Transient Kafka glitch"));
 
         when(kafkaTemplate.send(any(ProducerRecord.class)))
-                .thenReturn(completedSendFuture("tamada.order-events", orderId.toString(), "{}"))
-                .thenReturn(failedFuture)
-                .thenReturn(failedFuture);
+                .thenReturn(completedSendFuture("tamada.order-events", orderA.toString(), "{}")) // a1 ok
+                .thenReturn(failedFuture)                                                          // a2 fails
+                .thenReturn(completedSendFuture("tamada.order-events", orderB.toString(), "{}")); // b1 ok!
 
         int publishedCount = publisher.publishPendingEvents();
 
-        assertEquals(1, publishedCount);
-        assertEquals(OutboxStatus.SENT, message1.getStatus());
-        assertEquals(OutboxStatus.FAILED, message2.getStatus());
-        assertNotNull(message2.getProcessedAt());
-        verify(outboxRepository).updateStatusByIds(eq(List.of(id1)), eq(OutboxStatus.SENT), any(Instant.class));
-        verify(outboxRepository).updateStatusByIds(eq(List.of(id2)), eq(OutboxStatus.FAILED), any(Instant.class));
+        // a1 and b1 published; a2 scheduled for retry; a3 skipped to preserve orderA FIFO without blocking orderB
+        assertEquals(2, publishedCount);
+        assertEquals(OutboxStatus.SENT, a1.getStatus());
+        assertEquals(OutboxStatus.PENDING, a2.getStatus());
+        assertEquals(1, a2.getRetryCount());
+        assertEquals(Instant.parse("2026-11-28T12:00:05Z"), a2.getNextRetryAt());
+        assertEquals(OutboxStatus.PENDING, a3.getStatus());
+        assertEquals(0, a3.getRetryCount());
+        assertEquals(OutboxStatus.SENT, b1.getStatus());
 
-        // message3 was not attempted to preserve strict FIFO ordering and remains PENDING
-        assertEquals(OutboxStatus.PENDING, message3.getStatus());
         verify(kafkaTemplate, times(3)).send(any(ProducerRecord.class));
-        verify(outboxRepository, never()).save(any());
+        verify(outboxRepository).updateStatusByIds(eq(List.of(a1.getId(), b1.getId())), eq(OutboxStatus.SENT), any(Instant.class));
+        verify(outboxRepository).saveAll(List.of(a2));
     }
 
     @Test
-    void shouldForwardToDlqAndMarkDeadLetterWhenPrimaryTopicFails() {
+    void shouldForwardToDlqOnlyAfterMaxRetriesExhausted() {
         UUID messageId = UUID.randomUUID();
         OutboxMessage message = createMessage(messageId, "order-123", "ORDER_CREATED", "{}");
+        // Already failed 2 times previously (maxRetries = 3)
+        ReflectionTestUtils.setField(message, "retryCount", 2);
 
         CompletableFuture<SendResult<String, String>> failedFuture = new CompletableFuture<>();
         failedFuture.completeExceptionally(new RuntimeException("Primary topic down"));
@@ -230,12 +244,32 @@ class OutboxEventPublisherTest {
         assertFalse(result);
         assertEquals(OutboxStatus.DEAD_LETTER, message.getStatus());
         verify(kafkaTemplate, times(2)).send(any(ProducerRecord.class));
-        verify(outboxRepository).updateStatusByIds(eq(List.of(messageId)), eq(OutboxStatus.DEAD_LETTER), any(Instant.class));
+        verify(outboxRepository).saveAll(List.of(message));
+    }
+
+    @Test
+    void shouldScheduleRetryBeforeMaxRetriesWithoutSendingToDlq() {
+        UUID messageId = UUID.randomUUID();
+        OutboxMessage message = createMessage(messageId, "order-123", "ORDER_CREATED", "{}");
+
+        CompletableFuture<SendResult<String, String>> failedFuture = new CompletableFuture<>();
+        failedFuture.completeExceptionally(new RuntimeException("Temporary timeout"));
+
+        when(kafkaTemplate.send(any(ProducerRecord.class))).thenReturn(failedFuture);
+
+        boolean result = publisher.publishSingleMessage(message);
+
+        assertFalse(result);
+        assertEquals(OutboxStatus.PENDING, message.getStatus());
+        assertEquals(1, message.getRetryCount());
+        assertNotNull(message.getNextRetryAt());
+        verify(kafkaTemplate, times(1)).send(any(ProducerRecord.class));
+        verify(outboxRepository).saveAll(List.of(message));
     }
 
     @Test
     void shouldMarkFailedWhenKafkaTemplateIsNull() {
-        OutboxEventPublisher publisherWithoutKafka = new OutboxEventPublisher(outboxRepository, null, properties);
+        OutboxEventPublisher publisherWithoutKafka = new OutboxEventPublisher(outboxRepository, null, properties, null, null, FIXED_CLOCK);
         UUID messageId = UUID.randomUUID();
         OutboxMessage message = createMessage(messageId, "order-123", "ORDER_CREATED", "{}");
 
@@ -244,12 +278,12 @@ class OutboxEventPublisherTest {
         assertFalse(result);
         assertEquals(OutboxStatus.FAILED, message.getStatus());
         assertNotNull(message.getProcessedAt());
-        verify(outboxRepository).updateStatusByIds(eq(List.of(messageId)), eq(OutboxStatus.FAILED), any(Instant.class));
+        verify(outboxRepository).saveAll(List.of(message));
     }
 
     @Test
     void shouldFallbackToSaveAllForMessagesWithoutId() {
-        OutboxEventPublisher publisherWithoutKafka = new OutboxEventPublisher(outboxRepository, null, properties);
+        OutboxEventPublisher publisherWithoutKafka = new OutboxEventPublisher(outboxRepository, null, properties, null, null, FIXED_CLOCK);
         OutboxMessage transientMessage = new OutboxMessage("COMPOSITE_ORDER", "order-123", "ORDER_CREATED", "{}");
 
         boolean result = publisherWithoutKafka.publishSingleMessage(transientMessage);
@@ -266,10 +300,39 @@ class OutboxEventPublisherTest {
                 false, "tamada.order-events", false, "tamada.order-events.DLQ", 10,
                 Duration.ofSeconds(2), Duration.ofSeconds(1), Duration.ofSeconds(2)
         );
-        OutboxEventPublisher disabledPublisher = new OutboxEventPublisher(outboxRepository, kafkaTemplate, disabledProps);
+        OutboxEventPublisher disabledPublisher = new OutboxEventPublisher(outboxRepository, kafkaTemplate, disabledProps, null, null, FIXED_CLOCK);
 
         disabledPublisher.scheduledPublish();
 
+        verifyNoInteractions(outboxRepository);
+        verifyNoInteractions(kafkaTemplate);
+    }
+
+    @Test
+    void shouldPublishPendingEventsOnScheduledTriggerWhenLockHeld() {
+        UUID messageId = UUID.randomUUID();
+        OutboxMessage message = createMessage(messageId, "order-1", "ORDER_CREATED", "{}");
+        when(outboxRepository.findReadyPendingMessages(any(Instant.class), any(Pageable.class)))
+                .thenReturn(new SliceImpl<>(List.of(message), PageRequest.of(0, 10), false));
+        when(kafkaTemplate.send(any(ProducerRecord.class)))
+                .thenReturn(completedSendFuture("tamada.order-events", "order-1", "{}"));
+
+        LockAssert.TestHelper.makeAllAssertsPass(true);
+        try {
+            publisher.scheduledPublish();
+        } finally {
+            LockAssert.TestHelper.makeAllAssertsPass(false);
+        }
+
+        assertEquals(OutboxStatus.SENT, message.getStatus());
+        verify(kafkaTemplate, times(1)).send(any(ProducerRecord.class));
+        verify(outboxRepository).updateStatusByIds(eq(List.of(messageId)), eq(OutboxStatus.SENT), any(Instant.class));
+    }
+
+    @Test
+    void shouldFailFastWhenScheduledPublishInvokedWithoutShedLock() {
+        IllegalStateException ex = assertThrows(IllegalStateException.class, () -> publisher.scheduledPublish());
+        assertTrue(ex.getMessage().contains("locked"));
         verifyNoInteractions(outboxRepository);
         verifyNoInteractions(kafkaTemplate);
     }

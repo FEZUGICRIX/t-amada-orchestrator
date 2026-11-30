@@ -6,8 +6,6 @@ import com.tamada.travel.orchestrator.model.OrderStatus;
 import io.micrometer.core.instrument.Counter;
 import io.micrometer.core.instrument.MeterRegistry;
 import io.micrometer.core.instrument.Timer;
-import io.micrometer.core.instrument.simple.SimpleMeterRegistry;
-import org.springframework.beans.factory.ObjectProvider;
 import org.springframework.stereotype.Component;
 
 import java.time.Duration;
@@ -25,18 +23,8 @@ public class SagaMetrics {
 
     private final MeterRegistry registry;
 
-    @org.springframework.beans.factory.annotation.Autowired
-    public SagaMetrics(ObjectProvider<MeterRegistry> registryProvider) {
-        MeterRegistry reg = registryProvider != null ? registryProvider.getIfAvailable() : null;
-        this.registry = reg != null ? reg : new SimpleMeterRegistry();
-    }
-
-    public SagaMetrics() {
-        this(new SimpleMeterRegistry());
-    }
-
     public SagaMetrics(MeterRegistry registry) {
-        this.registry = registry != null ? registry : new SimpleMeterRegistry();
+        this.registry = registry;
     }
 
     public void recordOrderDuration(OrderStatus status, Duration duration) {
@@ -96,6 +84,42 @@ public class SagaMetrics {
         Counter.builder("orchestrator.outbox.dlq.total")
                 .description("Total number of events routed to Dead Letter Queue")
                 .tag("eventType", eventType != null ? eventType : "UNKNOWN")
+                .register(registry)
+                .increment();
+    }
+
+    public void incrementOutboxFailed(String eventType) {
+        Counter.builder("orchestrator.outbox.failed.total")
+                .description("Total number of outbox events permanently marked FAILED after exhausting retries")
+                .tag("eventType", eventType != null ? eventType : "UNKNOWN")
+                .register(registry)
+                .increment();
+    }
+
+    public void incrementLockConflict() {
+        Counter.builder("orchestrator.saga.locks.conflicts.total")
+                .description("Total number of saga lock acquisition conflicts")
+                .register(registry)
+                .increment();
+    }
+
+    public void recordBookingClientDuration(BookingType type, String operation, boolean success, Duration duration) {
+        if (duration != null && !duration.isNegative()) {
+            Timer.builder("orchestrator.booking.client.duration")
+                    .description("Latency of external booking service HTTP calls")
+                    .tag("service", type != null ? type.name() : "UNKNOWN")
+                    .tag("operation", operation != null ? operation : "UNKNOWN")
+                    .tag("outcome", success ? "SUCCESS" : "FAILURE")
+                    .register(registry)
+                    .record(duration);
+        }
+    }
+
+    public void incrementRecovery(String mode, boolean success) {
+        Counter.builder("orchestrator.saga.recovery.total")
+                .description("Total number of stuck orders processed by watchdog workers")
+                .tag("mode", mode != null ? mode : "UNKNOWN")
+                .tag("outcome", success ? "SUCCESS" : "FAILURE")
                 .register(registry)
                 .increment();
     }

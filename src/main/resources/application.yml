@@ -1,6 +1,11 @@
+server:
+  shutdown: graceful
+
 spring:
   application:
     name: orchestrator
+  lifecycle:
+    timeout-per-shutdown-phase: 30s
 
   threads:
     virtual:
@@ -94,6 +99,11 @@ outbox:
     fixed-delay: 500ms
     initial-delay: 1s
     send-timeout: 5s
+    lock-at-most-for: ${OUTBOX_PUBLISHER_LOCK_AT_MOST_FOR:PT2M}
+    lock-at-least-for: ${OUTBOX_PUBLISHER_LOCK_AT_LEAST_FOR:PT0S}
+    max-retries: ${OUTBOX_PUBLISHER_MAX_RETRIES:5}
+    retry-initial-delay: ${OUTBOX_PUBLISHER_RETRY_INITIAL_DELAY:5s}
+    retry-max-delay: ${OUTBOX_PUBLISHER_RETRY_MAX_DELAY:5m}
   partition:
     enabled: ${OUTBOX_PARTITION_ENABLED:true}
     precreate-days: ${OUTBOX_PARTITION_PRECREATE_DAYS:7}
@@ -107,10 +117,10 @@ security:
   api-key:
     enabled: ${SECURITY_API_KEY_ENABLED:false}
     header-name: X-API-KEY
-    api-key: ${SECURITY_API_KEY:tamada-orchestrator-api-key-production}
+    api-key: ${SECURITY_API_KEY:}
   encryption:
-    enabled: true
-    secret-key: ${ENCRYPTION_SECRET_KEY:tamada-secret-encryption-key-256bit-ok!}
+    enabled: ${SECURITY_ENCRYPTION_ENABLED:true}
+    secret-key: ${ENCRYPTION_SECRET_KEY:dev-only-local-encryption-key-32b!}
 
 springdoc:
   swagger-ui:

@@ -272,8 +272,47 @@ public class CompositeOrder {
                 .orElseThrow(() -> new InvalidStateTransitionException(
                         "Cannot fail booking step because no step is processing"));
 
-        currentStep.fail(errorCode, errorMessage, userMessage, errorDetails);
+        failStepInternal(currentStep, errorCode, errorMessage, userMessage, errorDetails);
+    }
+
+    public void failBookingStep(
+            UUID stepId,
+            String errorCode,
+            String errorMessage,
+            String userMessage,
+            String errorDetails
+    ) {
+        if (status != OrderStatus.PROCESSING) {
+            throw new InvalidStateTransitionException(
+                    "Cannot fail booking step when order is in status " + status);
+        }
+
+        BookingStep targetStep = findBookingStep(stepId)
+                .orElseThrow(() -> new InvalidStateTransitionException(
+                        "Booking step not found: " + stepId));
+
+        failStepInternal(targetStep, errorCode, errorMessage, userMessage, errorDetails);
+    }
+
+    private void failStepInternal(
+            BookingStep targetStep,
+            String errorCode,
+            String errorMessage,
+            String userMessage,
+            String errorDetails
+    ) {
+        targetStep.fail(errorCode, errorMessage, userMessage, errorDetails);
         fail(errorMessage, userMessage);
+    }
+
+    public void resetStepToPending(UUID stepId) {
+        if (status != OrderStatus.PROCESSING) {
+            throw new InvalidStateTransitionException(
+                    "Cannot reset step for order in status " + status);
+        }
+        findBookingStep(stepId)
+                .filter(step -> step.getStatus() == BookingStatus.PROCESSING)
+                .ifPresent(BookingStep::resetToPending);
     }
 
     public void startCancelling() {
@@ -349,7 +388,9 @@ public class CompositeOrder {
             BigDecimal newPrice,
             List<HotelRoomRequest> rooms
     ) {
-        if (status == OrderStatus.CANCELLED || status == OrderStatus.CANCELLING) {
+        if (status == OrderStatus.PROCESSING
+                || status == OrderStatus.CANCELLED
+                || status == OrderStatus.CANCELLING) {
             throw new InvalidStateTransitionException(
                     "Cannot modify order in status " + status);
         }

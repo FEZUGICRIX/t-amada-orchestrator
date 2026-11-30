@@ -46,6 +46,15 @@ public class OutboxMessage {
     @Column(name = "processed_at")
     private Instant processedAt;
 
+    @Column(name = "retry_count", nullable = false)
+    private int retryCount = 0;
+
+    @Column(name = "next_retry_at")
+    private Instant nextRetryAt;
+
+    @Column(name = "last_error", columnDefinition = "TEXT")
+    private String lastError;
+
     public OutboxMessage(
             String aggregateType,
             String aggregateId,
@@ -57,24 +66,57 @@ public class OutboxMessage {
         this.eventType = eventType;
         this.payload = payload;
         this.status = OutboxStatus.PENDING;
+        this.retryCount = 0;
     }
 
     public void markSent() {
         this.status = OutboxStatus.SENT;
         this.processedAt = Instant.now();
+        this.nextRetryAt = null;
+        this.lastError = null;
     }
 
     public void markProcessed() {
         markSent();
     }
 
+    public void scheduleRetry(Instant nextRetryAt, String error) {
+        this.status = OutboxStatus.PENDING;
+        this.retryCount++;
+        this.nextRetryAt = nextRetryAt;
+        this.lastError = truncateError(error);
+    }
+
     public void markFailed() {
+        markFailed(null);
+    }
+
+    public void markFailed(String error) {
         this.status = OutboxStatus.FAILED;
         this.processedAt = Instant.now();
+        this.nextRetryAt = null;
+        if (error != null) {
+            this.lastError = truncateError(error);
+        }
     }
 
     public void markDeadLetter() {
+        markDeadLetter(null);
+    }
+
+    public void markDeadLetter(String error) {
         this.status = OutboxStatus.DEAD_LETTER;
         this.processedAt = Instant.now();
+        this.nextRetryAt = null;
+        if (error != null) {
+            this.lastError = truncateError(error);
+        }
+    }
+
+    private static String truncateError(String error) {
+        if (error == null) {
+            return null;
+        }
+        return error.length() > 2000 ? error.substring(0, 2000) : error;
     }
 }

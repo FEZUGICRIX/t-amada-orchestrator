@@ -260,6 +260,12 @@ public class BookingStep {
     }
 
     public void replace(UUID newResourceId, BigDecimal newPrice) {
+        if (status == BookingStatus.CONFIRMED
+                || status == BookingStatus.PROCESSING
+                || status == BookingStatus.CANCELLING) {
+            throw new InvalidStateTransitionException(
+                    "Cannot replace booking step in status " + status + " without compensating it first");
+        }
         if (newResourceId == null) {
             throw new InvalidBookingDataException("Resource id must not be null");
         }

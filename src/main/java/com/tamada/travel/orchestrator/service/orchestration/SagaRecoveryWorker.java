@@ -2,10 +2,9 @@ package com.tamada.travel.orchestrator.service.orchestration;
 
 import com.tamada.travel.orchestrator.config.SagaRecoveryProperties;
 import com.tamada.travel.orchestrator.model.OrderStatus;
-import com.tamada.travel.orchestrator.repository.CompositeOrderRepository;
 import com.tamada.travel.orchestrator.service.CompositeOrderService;
 import lombok.extern.slf4j.Slf4j;
-import org.springframework.beans.factory.annotation.Autowired;
+import net.javacrumbs.shedlock.spring.annotation.SchedulerLock;
 import org.springframework.boot.context.event.ApplicationReadyEvent;
 import org.springframework.context.event.EventListener;
 import org.springframework.scheduling.annotation.Scheduled;
@@ -13,7 +12,6 @@ import org.springframework.stereotype.Component;
 
 import java.time.Clock;
 import java.time.Instant;
-import java.util.Objects;
 import java.util.concurrent.atomic.AtomicBoolean;
 
 /**
@@ -24,37 +22,22 @@ import java.util.concurrent.atomic.AtomicBoolean;
 @Slf4j
 public class SagaRecoveryWorker {
 
-    private final CompositeOrderRepository repository;
     private final CompositeOrderService orderService;
     private final SagaRecoveryProperties properties;
     private final Clock clock;
     private final SagaWatchdogService watchdogService;
     private final AtomicBoolean isRecovering = new AtomicBoolean(false);
 
-    @Autowired
     public SagaRecoveryWorker(
-            CompositeOrderRepository repository,
             CompositeOrderService orderService,
             SagaRecoveryProperties properties,
-            @Autowired(required = false) Clock clock,
-            @Autowired(required = false) SagaWatchdogService watchdogService
+            Clock clock,
+            SagaWatchdogService watchdogService
     ) {
-        this.repository = Objects.requireNonNull(repository, "repository must not be null");
-        this.orderService = Objects.requireNonNull(orderService, "orderService must not be null");
-        this.properties = Objects.requireNonNull(properties, "properties must not be null");
-        this.clock = clock != null ? clock : Clock.systemUTC();
-        this.watchdogService = watchdogService != null
-                ? watchdogService
-                : new SagaWatchdogService(this.repository, this.orderService, this.clock);
-    }
-
-    public SagaRecoveryWorker(
-            CompositeOrderRepository repository,
-            CompositeOrderService orderService,
-            SagaRecoveryProperties properties,
-            Clock clock
-    ) {
-        this(repository, orderService, properties, clock, null);
+        this.orderService = orderService;
+        this.properties = properties;
+        this.clock = clock;
+        this.watchdogService = watchdogService;
     }
 
     @EventListener(ApplicationReadyEvent.class)
@@ -70,6 +53,11 @@ public class SagaRecoveryWorker {
     @Scheduled(
             fixedDelayString = "${saga.recovery.fixed-delay:60s}",
             initialDelayString = "${saga.recovery.initial-delay:60s}"
+    )
+    @SchedulerLock(
+            name = "sagaRecoveryLock",
+            lockAtLeastFor = "PT0S",
+            lockAtMostFor = "${saga.recovery.lock-at-most-for:PT5M}"
     )
     public void scheduledRecovery() {
         if (!properties.enabled()) {

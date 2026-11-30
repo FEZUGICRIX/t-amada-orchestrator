@@ -1,8 +1,7 @@
 package com.tamada.travel.orchestrator.service;
 
-import com.fasterxml.jackson.databind.ObjectMapper;
-import com.tamada.travel.orchestrator.client.BookingClientRegistry;
 import com.tamada.travel.orchestrator.config.SagaCompensationProperties;
+import com.tamada.travel.orchestrator.config.SagaExecutionProperties;
 import com.tamada.travel.orchestrator.dto.error.StepErrorDetailsResponse;
 import com.tamada.travel.orchestrator.exception.InvalidStateTransitionException;
 import com.tamada.travel.orchestrator.exception.OrderNotFoundException;
@@ -11,34 +10,36 @@ import com.tamada.travel.orchestrator.model.BookingStep;
 import com.tamada.travel.orchestrator.model.BookingType;
 import com.tamada.travel.orchestrator.model.CompositeOrder;
 import com.tamada.travel.orchestrator.model.OrderStatus;
+import com.tamada.travel.orchestrator.observability.SagaMetrics;
 import com.tamada.travel.orchestrator.repository.CompositeOrderRepository;
 import com.tamada.travel.orchestrator.service.error.StepErrorMapper;
 import com.tamada.travel.orchestrator.service.error.UserErrorMessageResolver;
 import com.tamada.travel.orchestrator.service.orchestration.SagaCompensator;
-import com.tamada.travel.orchestrator.service.orchestration.SagaExecutionLock;
 import com.tamada.travel.orchestrator.service.orchestration.SagaLock;
 import com.tamada.travel.orchestrator.service.orchestration.StepExecutionResult;
 import com.tamada.travel.orchestrator.service.orchestration.StepExecutor;
-import com.tamada.travel.orchestrator.service.orchestration.StepResponseValidator;
 import com.tamada.travel.orchestrator.service.sse.OrderSseService;
 import lombok.extern.slf4j.Slf4j;
-import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.beans.factory.annotation.Qualifier;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.support.TransactionTemplate;
 
+import java.time.Duration;
+import java.time.Instant;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Objects;
 import java.util.Optional;
 import java.util.UUID;
 import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.Executor;
 import java.util.function.Supplier;
 
 /**
  * Saga Orchestrator для составного заказа путешествия.
- * Управляет жизненным циклом саги, последовательным выполнением прямых шагов (через {@link StepExecutor}),
- * фиксацией ошибок поставщиков, записью истории операций, компенсацией (через {@link SagaCompensator})
- * и рассылкой событий через {@link OrderSseService}.
+ * Управляет жизненным циклом саги, выполнением прямых шагов (через {@link StepExecutor}),
+ * фиксацией ошибок поставщиков, записью истории операций, компенсацией (через {@link SagaCompensator}),
+ * атомарной записью Outbox-событий в той же транзакции и рассылкой SSE после коммита.
  */
 @Service
 @Slf4j
@@ -52,44 +53,11 @@ public class BookingOrchestrationService {
     private final UserErrorMessageResolver errorMessageResolver;
     private final OrderSseService sseService;
     private final StepErrorMapper stepErrorMapper;
-    private final com.tamada.travel.orchestrator.observability.SagaMetrics metrics;
-    private final java.util.concurrent.Executor taskExecutor;
-    private boolean partialCompensationEnabled = true;
-    private boolean parallelStepsEnabled = false;
-    private org.springframework.context.ApplicationEventPublisher eventPublisher;
-
-    @Autowired
-    public BookingOrchestrationService(
-            CompositeOrderRepository repository,
-            TransactionTemplate transactionTemplate,
-            StepExecutor stepExecutor,
-            SagaCompensator compensator,
-            SagaLock executionLock,
-            @Autowired(required = false) UserErrorMessageResolver errorMessageResolver,
-            @Autowired(required = false) OrderSseService sseService,
-            @Autowired(required = false) StepErrorMapper stepErrorMapper,
-            @Autowired(required = false) SagaCompensationProperties compensationProperties,
-            @Autowired(required = false) com.tamada.travel.orchestrator.observability.SagaMetrics metrics,
-            @Autowired(required = false) com.tamada.travel.orchestrator.config.SagaExecutionProperties executionProperties,
-            @Autowired(required = false) org.springframework.context.ApplicationEventPublisher eventPublisher,
-            @Autowired(required = false) @org.springframework.beans.factory.annotation.Qualifier("sagaTaskExecutor") java.util.concurrent.Executor taskExecutor
-    ) {
-        this.repository = Objects.requireNonNull(repository, "repository must not be null");
-        this.transactionTemplate = Objects.requireNonNull(transactionTemplate, "transactionTemplate must not be null");
-        this.stepExecutor = Objects.requireNonNull(stepExecutor, "stepExecutor must not be null");
-        this.compensator = Objects.requireNonNull(compensator, "compensator must not be null");
-        this.executionLock = Objects.requireNonNull(executionLock, "executionLock must not be null");
-        this.errorMessageResolver = errorMessageResolver != null ? errorMessageResolver : new UserErrorMessageResolver();
-        this.sseService = sseService;
-        this.stepErrorMapper = stepErrorMapper != null
-                ? stepErrorMapper
-                : new StepErrorMapper(this.errorMessageResolver, new ObjectMapper());
-        this.partialCompensationEnabled = compensationProperties != null && compensationProperties.partialCompensationEnabled();
-        this.metrics = metrics;
-        this.parallelStepsEnabled = executionProperties != null && executionProperties.parallelStepsEnabled();
-        this.eventPublisher = eventPublisher;
-        this.taskExecutor = taskExecutor != null ? taskExecutor : java.util.concurrent.ForkJoinPool.commonPool();
-    }
+    private final SagaMetrics metrics;
+    private final Executor taskExecutor;
+    private final OutboxService outboxService;
+    private boolean partialCompensationEnabled;
+    private boolean parallelStepsEnabled;
 
     public BookingOrchestrationService(
             CompositeOrderRepository repository,
@@ -101,61 +69,24 @@ public class BookingOrchestrationService {
             OrderSseService sseService,
             StepErrorMapper stepErrorMapper,
             SagaCompensationProperties compensationProperties,
-            com.tamada.travel.orchestrator.observability.SagaMetrics metrics
+            SagaMetrics metrics,
+            SagaExecutionProperties executionProperties,
+            OutboxService outboxService,
+            @Qualifier("sagaTaskExecutor") Executor taskExecutor
     ) {
-        this(repository, transactionTemplate, stepExecutor, compensator, executionLock, errorMessageResolver, sseService, stepErrorMapper, compensationProperties, metrics, null, null, null);
-    }
-
-    public BookingOrchestrationService(
-            CompositeOrderRepository repository,
-            TransactionTemplate transactionTemplate,
-            StepExecutor stepExecutor,
-            SagaCompensator compensator,
-            SagaLock executionLock,
-            UserErrorMessageResolver errorMessageResolver,
-            OrderSseService sseService,
-            ObjectMapper objectMapper
-    ) {
-        this(
-                repository,
-                transactionTemplate,
-                stepExecutor,
-                compensator,
-                executionLock,
-                errorMessageResolver,
-                sseService,
-                new StepErrorMapper(errorMessageResolver != null ? errorMessageResolver : new UserErrorMessageResolver(), objectMapper),
-                null,
-                null,
-                null,
-                null,
-                null
-        );
-    }
-
-    /**
-     * Конструктор для тестов, инициализирующий сагу с заданной фабрикой клиентов.
-     */
-    public BookingOrchestrationService(
-            CompositeOrderRepository repository,
-            BookingClientRegistry clientRegistry,
-            TransactionTemplate transactionTemplate
-    ) {
-        this.repository = Objects.requireNonNull(repository, "repository must not be null");
-        this.transactionTemplate = Objects.requireNonNull(transactionTemplate, "transactionTemplate must not be null");
-        StepResponseValidator validator = new StepResponseValidator();
-        UserErrorMessageResolver resolver = new UserErrorMessageResolver();
-        ObjectMapper mapper = new ObjectMapper();
-        StepErrorMapper errorMapper = new StepErrorMapper(resolver, mapper);
-        this.stepExecutor = new StepExecutor(clientRegistry, validator, repository, transactionTemplate);
-        this.compensator = new SagaCompensator(clientRegistry, validator, repository, transactionTemplate, resolver, null, errorMapper);
-        this.executionLock = new SagaExecutionLock();
-        this.errorMessageResolver = resolver;
-        this.sseService = null;
-        this.stepErrorMapper = errorMapper;
-        this.partialCompensationEnabled = false;
-        this.metrics = null;
-        this.taskExecutor = java.util.concurrent.ForkJoinPool.commonPool();
+        this.repository = repository;
+        this.transactionTemplate = transactionTemplate;
+        this.stepExecutor = stepExecutor;
+        this.compensator = compensator;
+        this.executionLock = executionLock;
+        this.errorMessageResolver = errorMessageResolver;
+        this.sseService = sseService;
+        this.stepErrorMapper = stepErrorMapper;
+        this.partialCompensationEnabled = compensationProperties != null && compensationProperties.partialCompensationEnabled();
+        this.metrics = metrics;
+        this.parallelStepsEnabled = executionProperties != null && executionProperties.parallelStepsEnabled();
+        this.outboxService = outboxService;
+        this.taskExecutor = taskExecutor;
     }
 
     public boolean isPartialCompensationEnabled() {
@@ -175,11 +106,11 @@ public class BookingOrchestrationService {
     }
 
     public CompositeOrder orchestrate(UUID orderId) {
-        return executionLock.executeWithLock(orderId, () -> executeSaga(orderId));
+        return executionLock.executeWithLock(orderId, () -> executeSaga(orderId, false));
     }
 
     public CompositeOrder recover(UUID orderId) {
-        return executionLock.executeWithLock(orderId, () -> executeSaga(orderId));
+        return executionLock.executeWithLock(orderId, () -> executeSaga(orderId, true));
     }
 
     public CompositeOrder cancel(UUID orderId) {
@@ -202,81 +133,71 @@ public class BookingOrchestrationService {
         ));
     }
 
-    private CompositeOrder executeSaga(UUID orderId) {
-        inTransaction(() -> {
+    private CompositeOrder executeSaga(UUID orderId, boolean allowRecoveryFromProcessing) {
+        boolean transitionedToProcessing = inTransaction(() -> {
             CompositeOrder order = findOrder(orderId);
-            if (order.getStatus() == OrderStatus.NEW) {
+            OrderStatus currentStatus = order.getStatus();
+
+            if (currentStatus == OrderStatus.NEW) {
                 order.startProcessing();
                 order.recordOperation(
-                        null,
-                        null,
-                        "ORDER_PROCESSING",
-                        "PROCESSING",
-                        null,
-                        null,
-                        null,
-                        "Начало процесса бронирования услуг заказа.",
-                        null,
-                        null
+                        null, null, "ORDER_PROCESSING", "PROCESSING",
+                        null, null, null,
+                        "Начало процесса бронирования услуг заказа.", null, null
                 );
-            } else if (order.getStatus() == OrderStatus.PROCESSING) {
+                if (outboxService != null) {
+                    initializeAssociations(order);
+                    outboxService.saveOrderProcessingEvent(order);
+                }
+                return true;
+            } else if (currentStatus == OrderStatus.PROCESSING && allowRecoveryFromProcessing) {
+                boolean hadInterruptedSteps = order.getBookingSteps().stream()
+                        .anyMatch(s -> s.getStatus() == BookingStatus.PROCESSING);
                 order.resetProcessingStepsToPending();
-                order.recordOperation(
-                        null,
-                        null,
-                        "ORDER_RECOVERY",
-                        "PROCESSING",
-                        null,
-                        null,
-                        null,
-                        "Возобновление процесса бронирования зависшего заказа.",
-                        null,
-                        null
-                );
-            } else if (order.getStatus() == OrderStatus.FAILED) {
+                if (hadInterruptedSteps) {
+                    order.recordOperation(
+                            null, null, "ORDER_RECOVERY", "PROCESSING",
+                            null, null, null,
+                            "Возобновление процесса бронирования зависшего заказа.", null, null
+                    );
+                }
+                return false;
+            } else if (currentStatus == OrderStatus.FAILED) {
                 order.startProcessing();
                 order.clearPendingStepsSkipInfo();
                 order.recordOperation(
-                        null,
-                        null,
-                        "ORDER_RESUMED",
-                        "PROCESSING",
-                        null,
-                        null,
-                        null,
-                        "Возобновление бронирования заказа после модификации/замены услуг.",
-                        null,
-                        null
+                        null, null, "ORDER_RESUMED", "PROCESSING",
+                        null, null, null,
+                        "Возобновление бронирования заказа после модификации/замены услуг.", null, null
                 );
-            } else if (order.getStatus() == OrderStatus.COMPLETED && order.getBookingSteps().stream().anyMatch(s -> s.getStatus() == BookingStatus.PENDING)) {
+                if (outboxService != null) {
+                    initializeAssociations(order);
+                    outboxService.saveOrderProcessingEvent(order);
+                }
+                return true;
+            } else if (currentStatus == OrderStatus.COMPLETED
+                    && order.getBookingSteps().stream().anyMatch(s -> s.getStatus() == BookingStatus.PENDING)) {
                 order.startProcessing();
                 order.clearPendingStepsSkipInfo();
                 order.recordOperation(
-                        null,
-                        null,
-                        "ORDER_RESUMED",
-                        "PROCESSING",
-                        null,
-                        null,
-                        null,
-                        "До-оркестрация добавленных услуг заказа.",
-                        null,
-                        null
+                        null, null, "ORDER_RESUMED", "PROCESSING",
+                        null, null, null,
+                        "До-оркестрация добавленных услуг заказа.", null, null
                 );
+                if (outboxService != null) {
+                    initializeAssociations(order);
+                    outboxService.saveOrderProcessingEvent(order);
+                }
+                return true;
             } else {
                 throw new InvalidStateTransitionException(
-                        "Cannot start or resume order processing from status " + order.getStatus()
+                        "Cannot start or resume order processing from status " + currentStatus
                 );
             }
-            return true;
         });
 
-        if (sseService != null) {
+        if (transitionedToProcessing && sseService != null) {
             sseService.publishOrderStatus(orderId, OrderStatus.PROCESSING);
-        }
-
-        if (eventPublisher != null) {
-            eventPublisher.publishEvent(new com.tamada.travel.orchestrator.event.OrderStatusChangedEvent(orderId, OrderStatus.PROCESSING));
         }
 
         while (true) {
@@ -285,8 +206,6 @@ public class BookingOrchestrationService {
             }
 
             if (parallelStepsEnabled) {
-                // Фазово-параллельное выполнение: если все авиабилеты подтверждены,
-                // независимые наземные услуги (HOTEL, INSURANCE, TRANSFER) бронируются одновременно
                 boolean hasPendingFlight = inTransaction(() -> {
                     CompositeOrder order = findOrder(orderId);
                     return order.getBookingSteps().stream()
@@ -309,13 +228,13 @@ public class BookingOrchestrationService {
                     if (parallelBatch.size() > 1) {
                         boolean batchFailed = executeParallelBatch(orderId, parallelBatch);
                         if (batchFailed) {
-                            return findOrder(orderId);
+                            return inTransaction(() -> initializeAssociations(findOrder(orderId)));
                         }
                         continue;
                     } else if (parallelBatch.size() == 1) {
                         inTransaction(() -> {
                             CompositeOrder order = findOrder(orderId);
-                            order.findBookingStep(parallelBatch.get(0).bookingReference()).ifPresent(BookingStep::resetToPending);
+                            order.resetStepToPending(parallelBatch.getFirst().bookingReference());
                             return true;
                         });
                     }
@@ -328,13 +247,13 @@ public class BookingOrchestrationService {
                 CompositeOrder completedOrder = inTransaction(() -> completeOrder(orderId));
                 if (metrics != null) {
                     metrics.incrementOrderCounter(OrderStatus.COMPLETED);
-                    metrics.recordOrderDuration(OrderStatus.COMPLETED, java.time.Duration.between(completedOrder.getCreatedAt(), java.time.Instant.now()));
+                    metrics.recordOrderDuration(
+                            OrderStatus.COMPLETED,
+                            Duration.between(completedOrder.getCreatedAt(), Instant.now())
+                    );
                 }
                 if (sseService != null) {
                     sseService.publishOrderCompleted(orderId);
-                }
-                if (eventPublisher != null) {
-                    eventPublisher.publishEvent(new com.tamada.travel.orchestrator.event.OrderStatusChangedEvent(orderId, OrderStatus.COMPLETED));
                 }
                 return completedOrder;
             }
@@ -353,42 +272,41 @@ public class BookingOrchestrationService {
             );
 
             if (result instanceof StepExecutionResult.Success success) {
-                if (metrics != null) {
-                    metrics.incrementStepExecution(step.type(), BookingStatus.CONFIRMED);
-                }
-                inTransaction(() -> {
-                    CompositeOrder order = findOrder(orderId);
-                    BookingStep bookingStep = findBookingStep(order, step.bookingReference());
-                    order.recordOperation(
-                            bookingStep,
-                            step.type(),
-                            "BOOK",
-                            "CONFIRMED",
-                            200,
-                            null,
-                            null,
-                            "Услуга (" + errorMessageResolver.formatServiceName(step.type()) + ") успешно подтверждена внешним сервисом.",
-                            null,
-                            null
-                    );
-                    return true;
-                });
-
-                if (sseService != null) {
-                    sseService.publishStepStatus(orderId, step.bookingReference(), step.type(), BookingStatus.CONFIRMED, success.externalBookingId().toString());
-                }
-
-                if (eventPublisher != null) {
-                    eventPublisher.publishEvent(new com.tamada.travel.orchestrator.event.BookingStepStatusChangedEvent(
-                            orderId, step.bookingReference(), step.type(), BookingStatus.CONFIRMED, success.externalBookingId().toString()));
-                }
+                recordStepConfirmed(orderId, step, success);
             } else if (result instanceof StepExecutionResult.Failure failure) {
                 if (metrics != null) {
                     metrics.incrementStepExecution(step.type(), BookingStatus.FAILED);
                 }
-                handleBookingFailure(orderId, step, failure.exception());
-                return findOrder(orderId);
+                handleBookingFailures(orderId, List.of(new StepFailure(step, failure.exception())));
+                return inTransaction(() -> initializeAssociations(findOrder(orderId)));
             }
+        }
+    }
+
+    private void recordStepConfirmed(UUID orderId, BookingStepCommand step, StepExecutionResult.Success success) {
+        if (metrics != null) {
+            metrics.incrementStepExecution(step.type(), BookingStatus.CONFIRMED);
+        }
+        inTransaction(() -> {
+            CompositeOrder order = findOrder(orderId);
+            BookingStep bookingStep = findBookingStep(order, step.bookingReference());
+            order.recordOperation(
+                    bookingStep,
+                    step.type(),
+                    "BOOK",
+                    "CONFIRMED",
+                    200,
+                    null,
+                    null,
+                    "Услуга (" + errorMessageResolver.formatServiceName(step.type()) + ") успешно подтверждена внешним сервисом.",
+                    null,
+                    null
+            );
+            return true;
+        });
+
+        if (sseService != null) {
+            sseService.publishStepStatus(orderId, step.bookingReference(), step.type(), BookingStatus.CONFIRMED, success.externalBookingId().toString());
         }
     }
 
@@ -413,8 +331,7 @@ public class BookingOrchestrationService {
 
         CompletableFuture.allOf(futures.toArray(new CompletableFuture[0])).join();
 
-        BookingStepCommand firstFailedStep = null;
-        RuntimeException firstException = null;
+        List<StepFailure> failures = new ArrayList<>();
 
         for (var future : futures) {
             StepBatchOutcome outcome = future.join();
@@ -422,108 +339,88 @@ public class BookingOrchestrationService {
             StepExecutionResult result = outcome.result();
 
             if (result instanceof StepExecutionResult.Success success) {
-                if (metrics != null) {
-                    metrics.incrementStepExecution(step.type(), BookingStatus.CONFIRMED);
-                }
-                inTransaction(() -> {
-                    CompositeOrder order = findOrder(orderId);
-                    BookingStep bookingStep = findBookingStep(order, step.bookingReference());
-                    order.recordOperation(
-                            bookingStep,
-                            step.type(),
-                            "BOOK",
-                            "CONFIRMED",
-                            200,
-                            null,
-                            null,
-                            "Услуга (" + errorMessageResolver.formatServiceName(step.type()) + ") успешно подтверждена внешним сервисом.",
-                            null,
-                            null
-                    );
-                    return true;
-                });
-
-                if (sseService != null) {
-                    sseService.publishStepStatus(orderId, step.bookingReference(), step.type(), BookingStatus.CONFIRMED, success.externalBookingId().toString());
-                }
-
-                if (eventPublisher != null) {
-                    eventPublisher.publishEvent(new com.tamada.travel.orchestrator.event.BookingStepStatusChangedEvent(
-                            orderId, step.bookingReference(), step.type(), BookingStatus.CONFIRMED, success.externalBookingId().toString()));
-                }
+                recordStepConfirmed(orderId, step, success);
             } else if (result instanceof StepExecutionResult.Failure failure) {
                 if (metrics != null) {
                     metrics.incrementStepExecution(step.type(), BookingStatus.FAILED);
                 }
-                if (firstFailedStep == null) {
-                    firstFailedStep = step;
-                    firstException = failure.exception();
-                }
+                failures.add(new StepFailure(step, failure.exception()));
             }
         }
 
-        if (firstFailedStep != null) {
-            handleBookingFailure(orderId, firstFailedStep, firstException);
+        if (!failures.isEmpty()) {
+            handleBookingFailures(orderId, failures);
             return true;
         }
 
         return false;
     }
 
-    private record StepBatchOutcome(BookingStepCommand step, StepExecutionResult result) {
-    }
+    private void handleBookingFailures(UUID orderId, List<StepFailure> failures) {
+        StepFailure primaryFailure = failures.getFirst();
+        BookingStepCommand primaryStep = primaryFailure.step();
+        RuntimeException primaryException = primaryFailure.exception();
 
-    private Optional<BookingStepCommand> startNextStep(UUID orderId) {
-        return findOrder(orderId)
-                .startNextBookingStep()
-                .map(step -> new BookingStepCommand(
-                        step.getId(),
-                        step.getType(),
-                        step.getResourceId()
-                ));
-    }
+        List<MappedStepFailure> mappedFailures = failures.stream()
+                .map(f -> new MappedStepFailure(
+                        f.step(),
+                        f.exception(),
+                        stepErrorMapper.mapBookingError(f.step().type(), f.exception())
+                ))
+                .toList();
 
-    private void handleBookingFailure(
-            UUID orderId,
-            BookingStepCommand stepCommand,
-            RuntimeException bookingFailure
-    ) {
-        StepErrorMapper.StepErrorInfo errorInfo = stepErrorMapper.mapBookingError(stepCommand.type(), bookingFailure);
-        final Integer httpStatus = errorInfo.httpStatus();
-        final String errorCode = errorInfo.errorCode();
-        final String technicalMessage = errorInfo.technicalMessage();
-        final String userMessage = errorInfo.userMessage();
-        final StepErrorDetailsResponse errorDetails = errorInfo.details();
-        final String detailsJson = errorInfo.serializedDetailsJson();
+        MappedStepFailure primaryMapped = mappedFailures.getFirst();
+        StepErrorMapper.StepErrorInfo primaryInfo = primaryMapped.errorInfo();
+
+        boolean allFailuresAreHotel = mappedFailures.stream()
+                .allMatch(f -> f.step().type() == BookingType.HOTEL);
+        boolean preserveConfirmed = partialCompensationEnabled && allFailuresAreHotel;
 
         List<SkippedStepInfo> skippedSteps = inTransaction(() -> {
             CompositeOrder order = findOrder(orderId);
-            order.failCurrentBookingStep(errorCode, technicalMessage, userMessage, detailsJson);
 
-            BookingStep failedStep = order.getBookingSteps().stream()
-                    .filter(s -> Objects.equals(s.getId(), stepCommand.bookingReference()))
-                    .findFirst()
-                    .orElse(null);
+            for (MappedStepFailure mapped : mappedFailures) {
+                StepErrorMapper.StepErrorInfo info = mapped.errorInfo();
+                if (order.getStatus() == OrderStatus.PROCESSING) {
+                    order.failBookingStep(
+                            mapped.step().bookingReference(),
+                            info.errorCode(),
+                            info.technicalMessage(),
+                            info.userMessage(),
+                            info.serializedDetailsJson()
+                    );
+                } else {
+                    order.findBookingStep(mapped.step().bookingReference())
+                            .ifPresent(s -> s.fail(
+                                    info.errorCode(),
+                                    info.technicalMessage(),
+                                    info.userMessage(),
+                                    info.serializedDetailsJson()
+                            ));
+                }
 
-            order.recordOperation(
-                    failedStep,
-                    stepCommand.type(),
-                    "BOOK",
-                    "FAILED",
-                    httpStatus,
-                    errorCode,
-                    technicalMessage,
-                    userMessage,
-                    detailsJson,
-                    null
-            );
+                BookingStep failedStep = findBookingStep(order, mapped.step().bookingReference());
+                order.recordOperation(
+                        failedStep,
+                        mapped.step().type(),
+                        "BOOK",
+                        "FAILED",
+                        info.httpStatus(),
+                        info.errorCode(),
+                        info.technicalMessage(),
+                        info.userMessage(),
+                        info.serializedDetailsJson(),
+                        null
+                );
+            }
 
-            // Обрабатываем все оставшиеся PENDING шаги, фиксируя причины их отмены/пропуска
             List<SkippedStepInfo> skipped = new ArrayList<>();
             for (BookingStep step : order.getBookingSteps()) {
                 if (step.getStatus() == BookingStatus.PENDING) {
-                    String skipReason = errorMessageResolver.resolveSkippedStepReason(step.getType(), stepCommand.type(), userMessage);
-                    String skipUserMsg = errorMessageResolver.resolveSkippedStepUserMessage(step.getType(), stepCommand.type());
+                    String skipReason = errorMessageResolver.resolveSkippedStepReason(
+                            step.getType(), primaryStep.type(), primaryInfo.userMessage());
+                    String skipUserMsg = errorMessageResolver.resolveSkippedStepUserMessage(
+                            step.getType(), primaryStep.type());
                     step.markSkipped(skipReason, skipUserMsg);
 
                     order.recordOperation(
@@ -539,7 +436,27 @@ public class BookingOrchestrationService {
                             skipReason
                     );
 
-                    skipped.add(new SkippedStepInfo(step.getId(), step.getType(), step.getStatus(), skipReason, skipUserMsg));
+                    skipped.add(new SkippedStepInfo(
+                            step.getId(), step.getType(), step.getStatus(), skipReason, skipUserMsg));
+                }
+            }
+
+            if (preserveConfirmed) {
+                order.recordOperation(
+                        null,
+                        null,
+                        "ORDER_FAILED",
+                        "FAILED",
+                        null,
+                        primaryInfo.errorCode(),
+                        primaryInfo.technicalMessage(),
+                        "Сбой бронирования отеля. Заказ ожидает выбора альтернативного отеля. Выкупленные билеты сохранены.",
+                        primaryInfo.serializedDetailsJson(),
+                        null
+                );
+                initializeAssociations(order);
+                if (outboxService != null) {
+                    outboxService.saveOrderFailedEvent(order);
                 }
             }
 
@@ -547,17 +464,19 @@ public class BookingOrchestrationService {
         });
 
         if (sseService != null) {
-            sseService.publishStepFailed(
-                    orderId,
-                    stepCommand.bookingReference(),
-                    stepCommand.type(),
-                    errorCode,
-                    httpStatus,
-                    technicalMessage,
-                    userMessage,
-                    errorDetails
-            );
-
+            for (MappedStepFailure mapped : mappedFailures) {
+                StepErrorMapper.StepErrorInfo info = mapped.errorInfo();
+                sseService.publishStepFailed(
+                        orderId,
+                        mapped.step().bookingReference(),
+                        mapped.step().type(),
+                        info.errorCode(),
+                        info.httpStatus(),
+                        info.technicalMessage(),
+                        info.userMessage(),
+                        info.details()
+                );
+            }
             for (SkippedStepInfo skipped : skippedSteps) {
                 sseService.publishStepCancelled(
                         orderId,
@@ -570,82 +489,42 @@ public class BookingOrchestrationService {
             }
         }
 
-        if (eventPublisher != null) {
-            eventPublisher.publishEvent(new com.tamada.travel.orchestrator.event.BookingStepFailedEvent(
-                    orderId,
-                    stepCommand.bookingReference(),
-                    stepCommand.type(),
-                    errorCode,
-                    httpStatus,
-                    technicalMessage,
-                    userMessage,
-                    errorDetails
-            ));
-            for (SkippedStepInfo skipped : skippedSteps) {
-                eventPublisher.publishEvent(new com.tamada.travel.orchestrator.event.BookingStepCancelledEvent(
-                        orderId,
-                        skipped.stepId(),
-                        skipped.type(),
-                        skipped.status(),
-                        skipped.cancellationReason(),
-                        skipped.userMessage()
-                ));
-            }
-        }
-
-        boolean isHotel = stepCommand.type() == BookingType.HOTEL;
-        boolean preserveConfirmed = partialCompensationEnabled && isHotel;
-
         if (preserveConfirmed) {
             log.info("Partial compensation active: preserving confirmed bookings after {} failure for order {}",
-                    stepCommand.type(), orderId);
-            inTransaction(() -> {
-                CompositeOrder order = findOrder(orderId);
-                order.recordOperation(
-                        null,
-                        null,
-                        "ORDER_FAILED",
-                        "FAILED",
-                        null,
-                        errorCode,
-                        technicalMessage,
-                        "Сбой бронирования отеля. Заказ ожидает выбора альтернативного отеля. Выкупленные билеты сохранены.",
-                        detailsJson,
-                        null
-                );
-                return true;
-            });
+                    primaryStep.type(), orderId);
+            if (metrics != null) {
+                metrics.incrementOrderCounter(OrderStatus.FAILED);
+            }
             if (sseService != null) {
                 sseService.publishOrderStatus(orderId, OrderStatus.FAILED);
-            }
-            if (eventPublisher != null) {
-                eventPublisher.publishEvent(new com.tamada.travel.orchestrator.event.OrderStatusChangedEvent(
-                        orderId, OrderStatus.FAILED, technicalMessage, userMessage));
             }
             return;
         }
 
-        String orderFailureReason = "Сбой бронирования шага " + stepCommand.type() + ": " + technicalMessage;
+        String orderFailureReason = "Сбой бронирования шага " + primaryStep.type() + ": " + primaryInfo.technicalMessage();
 
         try {
             compensator.cancelConfirmedSteps(
                     orderId,
                     true,
-                    stepCommand.type(),
+                    primaryStep.type(),
                     orderFailureReason,
-                    userMessage
+                    primaryInfo.userMessage()
             );
         } catch (RuntimeException compensationFailure) {
-            compensationFailure.addSuppressed(bookingFailure);
+            compensationFailure.addSuppressed(primaryException);
             throw compensationFailure;
         }
     }
 
-    private BookingStep findBookingStep(CompositeOrder order, UUID stepId) {
-        return order.getBookingSteps().stream()
-                .filter(candidate -> Objects.equals(candidate.getId(), stepId))
-                .findFirst()
-                .orElse(null);
+    private Optional<BookingStepCommand> startNextStep(UUID orderId) {
+        return findOrder(orderId)
+                .startNextBookingStep()
+                .map(step -> new BookingStepCommand(
+                        step.getId(),
+                        step.getType(),
+                        step.getResourceId()
+                ));
     }
 
     private CompositeOrder completeOrder(UUID orderId) {
@@ -663,7 +542,35 @@ public class BookingOrchestrationService {
                 null,
                 null
         );
+        initializeAssociations(order);
+        if (outboxService != null) {
+            outboxService.saveOrderCompletedEvent(order);
+        }
         return order;
+    }
+
+    private CompositeOrder initializeAssociations(CompositeOrder order) {
+        if (order.getPassengers() != null) {
+            order.getPassengers().size();
+        }
+        if (order.getOperationHistory() != null) {
+            order.getOperationHistory().size();
+        }
+        if (order.getBookingSteps() != null) {
+            for (BookingStep step : order.getBookingSteps()) {
+                if (step.getRooms() != null) {
+                    step.getRooms().size();
+                }
+            }
+        }
+        return order;
+    }
+
+    private BookingStep findBookingStep(CompositeOrder order, UUID stepId) {
+        return order.getBookingSteps().stream()
+                .filter(candidate -> Objects.equals(candidate.getId(), stepId))
+                .findFirst()
+                .orElse(null);
     }
 
     private CompositeOrder findOrder(UUID orderId) {
@@ -677,10 +584,19 @@ public class BookingOrchestrationService {
         );
     }
 
-    private record BookingStepCommand(
-            UUID bookingReference,
-            BookingType type,
-            UUID resourceId
+    private record BookingStepCommand(UUID bookingReference, BookingType type, UUID resourceId) {
+    }
+
+    private record StepBatchOutcome(BookingStepCommand step, StepExecutionResult result) {
+    }
+
+    private record StepFailure(BookingStepCommand step, RuntimeException exception) {
+    }
+
+    private record MappedStepFailure(
+            BookingStepCommand step,
+            RuntimeException exception,
+            StepErrorMapper.StepErrorInfo errorInfo
     ) {
     }
 

@@ -1,6 +1,5 @@
 package com.tamada.travel.orchestrator.service.orchestration;
 
-import com.fasterxml.jackson.databind.ObjectMapper;
 import com.tamada.travel.orchestrator.client.BookingClient;
 import com.tamada.travel.orchestrator.client.BookingClientRegistry;
 import com.tamada.travel.orchestrator.client.dto.CancelBookingResponse;
@@ -25,6 +24,7 @@ import org.springframework.test.util.ReflectionTestUtils;
 import org.springframework.transaction.support.SimpleTransactionStatus;
 import org.springframework.transaction.support.TransactionCallback;
 import org.springframework.transaction.support.TransactionTemplate;
+import tools.jackson.databind.json.JsonMapper;
 
 import java.math.BigDecimal;
 import java.time.Duration;
@@ -60,7 +60,7 @@ class SagaCompensatorTest {
     @BeforeEach
     void setUp() {
         errorMessageResolver = new UserErrorMessageResolver();
-        stepErrorMapper = new StepErrorMapper(errorMessageResolver, new ObjectMapper());
+        stepErrorMapper = new StepErrorMapper(errorMessageResolver, JsonMapper.builder().build());
 
         when(transactionTemplate.execute(any())).thenAnswer(invocation -> {
             TransactionCallback<?> callback = invocation.getArgument(0);

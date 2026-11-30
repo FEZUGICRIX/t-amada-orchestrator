@@ -2,6 +2,7 @@ package com.tamada.travel.orchestrator.service.orchestration;
 
 import com.tamada.travel.orchestrator.model.CompositeOrder;
 import com.tamada.travel.orchestrator.model.OrderStatus;
+import com.tamada.travel.orchestrator.observability.SagaMetrics;
 import com.tamada.travel.orchestrator.repository.CompositeOrderRepository;
 import com.tamada.travel.orchestrator.service.CompositeOrderService;
 import lombok.extern.slf4j.Slf4j;
@@ -12,7 +13,6 @@ import java.time.Clock;
 import java.time.Duration;
 import java.time.Instant;
 import java.util.List;
-import java.util.Objects;
 import java.util.UUID;
 import java.util.function.Consumer;
 
@@ -28,23 +28,27 @@ public class SagaWatchdogService {
     private final CompositeOrderRepository repository;
     private final CompositeOrderService orderService;
     private final Clock clock;
+    private final SagaMetrics metrics;
+
+    public SagaWatchdogService(
+            CompositeOrderRepository repository,
+            CompositeOrderService orderService,
+            Clock clock
+    ) {
+        this(repository, orderService, clock, null);
+    }
 
     @Autowired
     public SagaWatchdogService(
             CompositeOrderRepository repository,
             CompositeOrderService orderService,
-            @Autowired(required = false) Clock clock
+            Clock clock,
+            SagaMetrics metrics
     ) {
-        this.repository = Objects.requireNonNull(repository, "repository must not be null");
-        this.orderService = Objects.requireNonNull(orderService, "orderService must not be null");
-        this.clock = clock != null ? clock : Clock.systemUTC();
-    }
-
-    public SagaWatchdogService(
-            CompositeOrderRepository repository,
-            CompositeOrderService orderService
-    ) {
-        this(repository, orderService, Clock.systemUTC());
+        this.repository = repository;
+        this.orderService = orderService;
+        this.clock = clock;
+        this.metrics = metrics;
     }
 
     /**
@@ -110,8 +114,14 @@ public class SagaWatchdogService {
                     log.info("Watchdog starting {} for order id={}", operationName, order.getId());
                     action.accept(order.getId());
                     batchSuccessCount++;
+                    if (metrics != null) {
+                        metrics.incrementRecovery(operationName, true);
+                    }
                     log.info("Watchdog successfully finished {} for order id={}", operationName, order.getId());
                 } catch (Exception ex) {
+                    if (metrics != null) {
+                        metrics.incrementRecovery(operationName, false);
+                    }
                     log.error("Watchdog {} failed for order id={}: {}", operationName, order.getId(), ex.getMessage(), ex);
                 }
             }

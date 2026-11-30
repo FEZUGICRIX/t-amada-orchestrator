@@ -7,9 +7,13 @@ spring:
   jpa:
     hibernate:
       ddl-auto: create-drop
+    defer-datasource-initialization: true
     properties:
       hibernate:
         default_batch_fetch_size: 25
+  sql:
+    init:
+      mode: always
   flyway:
     enabled: false
 
@@ -40,3 +44,8 @@ outbox:
     enabled: false
   partition:
     enabled: false
+
+security:
+  encryption:
+    enabled: true
+    secret-key: test-only-encryption-key-32bytes-ok

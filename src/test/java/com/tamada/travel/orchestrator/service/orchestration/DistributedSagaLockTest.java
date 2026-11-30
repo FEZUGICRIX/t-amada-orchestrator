@@ -1,6 +1,5 @@
 package com.tamada.travel.orchestrator.service.orchestration;
 
-import com.tamada.travel.orchestrator.exception.InvalidStateTransitionException;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
@@ -26,7 +25,7 @@ class DistributedSagaLockTest {
     private JdbcTemplate jdbcTemplate;
 
     @Mock
-    private PostgresAdvisorySagaLock postgresAdvisoryLock;
+    private DatabaseLeaseSagaLock databaseLeaseLock;
 
     @Mock
     private Connection connection;
@@ -40,11 +39,11 @@ class DistributedSagaLockTest {
     @BeforeEach
     void setUp() {
         inMemoryLock = new SagaExecutionLock();
-        distributedLock = new DistributedSagaLock(inMemoryLock, postgresAdvisoryLock, jdbcTemplate);
+        distributedLock = new DistributedSagaLock(inMemoryLock, databaseLeaseLock, jdbcTemplate);
     }
 
     @Test
-    void shouldDelegateToPostgresAdvisoryLockWhenDatabaseIsPostgres() throws Exception {
+    void shouldDelegateToDatabaseLeaseLockWhenDatabaseIsPostgres() throws Exception {
         when(metaData.getDatabaseProductName()).thenReturn("PostgreSQL 17.0");
         when(connection.getMetaData()).thenReturn(metaData);
         when(jdbcTemplate.execute(any(ConnectionCallback.class))).thenAnswer(invocation -> {
@@ -53,13 +52,13 @@ class DistributedSagaLockTest {
         });
 
         UUID orderId = UUID.randomUUID();
-        when(postgresAdvisoryLock.executeWithLock(eq(orderId), eq(Duration.ZERO), any(java.util.function.Supplier.class)))
+        when(databaseLeaseLock.executeWithLock(eq(orderId), eq(Duration.ZERO), any(java.util.function.Supplier.class)))
                 .thenReturn("success");
 
         String result = distributedLock.executeWithLock(orderId, () -> "success");
 
         assertEquals("success", result);
-        verify(postgresAdvisoryLock).executeWithLock(eq(orderId), eq(Duration.ZERO), any(java.util.function.Supplier.class));
+        verify(databaseLeaseLock).executeWithLock(eq(orderId), eq(Duration.ZERO), any(java.util.function.Supplier.class));
     }
 
     @Test
@@ -80,6 +79,6 @@ class DistributedSagaLockTest {
         });
 
         assertTrue(executed.get());
-        verifyNoInteractions(postgresAdvisoryLock);
+        verifyNoInteractions(databaseLeaseLock);
     }
 }

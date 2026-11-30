@@ -13,13 +13,14 @@ import java.io.IOException;
 import java.util.UUID;
 
 /**
- * HTTP фильтр для извлечения или генерации Correlation ID.
- * Извлекает заголовок X-Correlation-Id (или X-Request-Id), помещает его в MDC,
- * проставляет в исходящий заголовок ответа и гарантированно очищает контекст после выполнения.
+ * HTTP фильтр для извлечения или генерации Correlation ID и установки базовых заголовков безопасности.
+ * Защищает MDC/логи от CRLF-инъекций и слишком длинных значений заголовка.
  */
 @Component
 @Order(Ordered.HIGHEST_PRECEDENCE)
 public class CorrelationIdFilter extends OncePerRequestFilter {
+
+    private static final int MAX_CORRELATION_ID_LENGTH = 128;
 
     @Override
     protected void doFilterInternal(
@@ -27,23 +28,37 @@ public class CorrelationIdFilter extends OncePerRequestFilter {
             HttpServletResponse response,
             FilterChain filterChain
     ) throws ServletException, IOException {
-        String correlationId = request.getHeader(CorrelationIdContext.HEADER_CORRELATION_ID);
-        if (correlationId == null || correlationId.isBlank()) {
-            correlationId = request.getHeader(CorrelationIdContext.HEADER_REQUEST_ID);
+        String rawCorrelationId = request.getHeader(CorrelationIdContext.HEADER_CORRELATION_ID);
+        if (rawCorrelationId == null || rawCorrelationId.isBlank()) {
+            rawCorrelationId = request.getHeader(CorrelationIdContext.HEADER_REQUEST_ID);
         }
-        if (correlationId == null || correlationId.isBlank()) {
+
+        String correlationId = sanitizeCorrelationId(rawCorrelationId);
+        if (correlationId == null) {
             correlationId = UUID.randomUUID().toString();
-        } else {
-            correlationId = correlationId.trim();
         }
 
         CorrelationIdContext.setCorrelationId(correlationId);
         response.setHeader(CorrelationIdContext.HEADER_CORRELATION_ID, correlationId);
+        response.setHeader("X-Content-Type-Options", "nosniff");
 
         try {
             filterChain.doFilter(request, response);
         } finally {
             CorrelationIdContext.clear();
         }
+    }
+
+    private static String sanitizeCorrelationId(String value) {
+        if (value == null || value.isBlank()) {
+            return null;
+        }
+        String sanitized = value.replaceAll("[\\r\\n\\p{Cntrl}]", "").trim();
+        if (sanitized.isEmpty()) {
+            return null;
+        }
+        return sanitized.length() > MAX_CORRELATION_ID_LENGTH
+                ? sanitized.substring(0, MAX_CORRELATION_ID_LENGTH)
+                : sanitized;
     }
 }

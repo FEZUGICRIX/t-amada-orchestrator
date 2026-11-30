@@ -7,6 +7,7 @@ import com.tamada.travel.orchestrator.dto.OrderOperationHistoryResponse;
 import com.tamada.travel.orchestrator.dto.OrderResponse;
 import com.tamada.travel.orchestrator.dto.ReplaceHotelRequest;
 import com.tamada.travel.orchestrator.dto.error.ErrorResponse;
+import com.tamada.travel.orchestrator.model.OrderStatus;
 import com.tamada.travel.orchestrator.service.CompositeOrderService;
 import io.swagger.v3.oas.annotations.Operation;
 import io.swagger.v3.oas.annotations.Parameter;
@@ -17,6 +18,11 @@ import io.swagger.v3.oas.annotations.responses.ApiResponses;
 import io.swagger.v3.oas.annotations.tags.Tag;
 import jakarta.validation.Valid;
 import lombok.RequiredArgsConstructor;
+import org.springframework.data.domain.Page;
+import org.springframework.data.domain.PageRequest;
+import org.springframework.data.domain.Pageable;
+import org.springframework.data.domain.Sort;
+import org.springframework.data.web.PageableDefault;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.MediaType;
 import org.springframework.http.ResponseEntity;
@@ -61,8 +67,7 @@ public class CompositeOrderController {
             @RequestHeader(value = "Prefer", required = false) String preferHeader) {
         OrderResponse created = service.createOrder(request);
         if (start) {
-            boolean isAsync = async || (preferHeader != null && preferHeader.toLowerCase().contains("respond-async"));
-            if (isAsync) {
+            if (isAsyncPreferred(async, preferHeader)) {
                 OrderResponse started = service.startOrderAsync(created.id());
                 return ResponseEntity.status(HttpStatus.ACCEPTED).body(started);
             } else {
@@ -71,6 +76,20 @@ public class CompositeOrderController {
             }
         }
         return ResponseEntity.status(HttpStatus.CREATED).body(created);
+    }
+
+    @GetMapping
+    @Operation(
+            summary = "Получить список заказов с пагинацией и фильтрацией по статусу",
+            description = "Возвращает страницу составных заказов с поддержкой фильтрации по статусу и сортировки."
+    )
+    public Page<OrderResponse> listOrders(
+            @Parameter(description = "Фильтр по статусу заказа")
+            @RequestParam(required = false) OrderStatus status,
+            @PageableDefault(size = 20, sort = "createdAt", direction = Sort.Direction.DESC) Pageable pageable) {
+        int safeSize = Math.min(Math.max(pageable.getPageSize(), 1), 100);
+        Pageable bounded = PageRequest.of(pageable.getPageNumber(), safeSize, pageable.getSort());
+        return service.getOrders(status, bounded);
     }
 
     @GetMapping("/{id}")
@@ -138,8 +157,10 @@ public class CompositeOrderController {
             @Parameter(description = "Уникальный идентификатор заказа", example = "01a10131-40db-780d-8f1c-9a4b0789cfd3")
             @PathVariable UUID id,
             @Parameter(description = "Автоматически запустить бронирование заказа при подписке, если статус заказа NEW")
-            @RequestParam(required = false, defaultValue = "false") boolean start) {
-        return service.subscribeToOrderEvents(id, start);
+            @RequestParam(required = false, defaultValue = "false") boolean start,
+            @Parameter(description = "Идентификатор последнего полученного SSE-события для докачки пропущенных событий при переподключении")
+            @RequestHeader(value = "Last-Event-ID", required = false) String lastEventId) {
+        return service.subscribeToOrderEvents(id, start, lastEventId);
     }
 
     @PostMapping("/{id}/start")
@@ -174,8 +195,7 @@ public class CompositeOrderController {
             @RequestParam(required = false, defaultValue = "false") boolean async,
             @Parameter(description = "Стандартный HTTP-заголовок RFC 7240 (например, Prefer: respond-async)")
             @RequestHeader(value = "Prefer", required = false) String preferHeader) {
-        boolean isAsync = async || (preferHeader != null && preferHeader.toLowerCase().contains("respond-async"));
-        if (isAsync) {
+        if (isAsyncPreferred(async, preferHeader)) {
             return ResponseEntity.status(HttpStatus.ACCEPTED).body(service.startOrderAsync(id));
         }
         return ResponseEntity.ok(service.startOrder(id));
@@ -432,5 +452,9 @@ public class CompositeOrderController {
             @Parameter(description = "Идентификатор шага бронирования", example = "0199f000-0000-7000-8000-000000000002")
             @PathVariable UUID stepId) {
         return service.cancelStep(id, stepId);
+    }
+
+    private static boolean isAsyncPreferred(boolean async, String preferHeader) {
+        return async || (preferHeader != null && preferHeader.toLowerCase().contains("respond-async"));
     }
 }

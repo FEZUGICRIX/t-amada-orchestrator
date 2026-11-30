@@ -15,11 +15,9 @@ import static java.util.stream.Collectors.toUnmodifiableMap;
 
 /**
  * Реестр и единый шлюз клиентских адаптеров бронирования.
- * Реализует {@link BookingGateway}, предоставляя единую точку вызова операций book и cancel
- * без необходимости вручную разрешать конкретный клиент во внешнем коде.
  */
 @Component
-public class BookingClientRegistry implements BookingGateway {
+public class BookingClientRegistry {
 
     private final Map<BookingType, BookingClient> clients;
 
@@ -41,12 +39,10 @@ public class BookingClientRegistry implements BookingGateway {
         return client;
     }
 
-    @Override
     public BookingResponse book(BookingType type, BookingRequest request) {
         return getClient(type).book(request);
     }
 
-    @Override
     public CancelBookingResponse cancel(BookingType type, CancelBookingRequest request) {
         return getClient(type).cancel(request);
     }

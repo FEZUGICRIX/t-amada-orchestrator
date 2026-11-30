@@ -5,6 +5,7 @@ import jakarta.persistence.Converter;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.boot.context.properties.EnableConfigurationProperties;
 import org.springframework.stereotype.Component;
 
 import javax.crypto.Cipher;
@@ -20,10 +21,12 @@ import java.util.Base64;
 /**
  * JPA AttributeConverter для прозрачного шифрования персональных данных (ПДн: паспорт, телефон, email)
  * алгоритмом AES-256 GCM (Galois/Counter Mode).
- * Поддерживает обратную совместимость: незашифрованные строки возвращаются без изменений.
+ * Поддерживает обратную совместимость для старых незашифрованных строк (без префикса {@code enc:v1:}).
+ * При ошибке расшифровки данных с префиксом {@code enc:v1:} завершается с ошибкой (Fail Fast).
  */
 @Converter
 @Component
+@EnableConfigurationProperties(EncryptionProperties.class)
 public class EncryptedStringConverter implements AttributeConverter<String, String> {
 
     private static final Logger log = LoggerFactory.getLogger(EncryptedStringConverter.class);
@@ -33,12 +36,28 @@ public class EncryptedStringConverter implements AttributeConverter<String, Stri
     private static final int GCM_IV_LENGTH_BYTES = 12;
 
     private static final SecureRandom SECURE_RANDOM = new SecureRandom();
-    private static volatile byte[] masterKeyBytes = deriveKey("tamada-secret-encryption-key-256bit-ok!");
+    private static volatile boolean encryptionEnabled = true;
+    private static volatile byte[] masterKeyBytes;
 
-    @Autowired(required = false)
+    public EncryptedStringConverter() {
+    }
+
+    @Autowired
+    public EncryptedStringConverter(EncryptionProperties properties) {
+        setEncryptionProperties(properties);
+    }
+
     public void setEncryptionProperties(EncryptionProperties properties) {
-        if (properties != null && properties.secretKey() != null && !properties.secretKey().isBlank()) {
+        if (properties == null) {
+            return;
+        }
+        encryptionEnabled = properties.enabled();
+        if (properties.secretKey() != null && !properties.secretKey().isBlank()) {
             masterKeyBytes = deriveKey(properties.secretKey());
+        } else if (encryptionEnabled) {
+            throw new IllegalStateException(
+                    "security.encryption.secret-key must be configured when security.encryption.enabled=true"
+            );
         }
     }
 
@@ -59,11 +78,15 @@ public class EncryptedStringConverter implements AttributeConverter<String, Stri
 
     @Override
     public String convertToDatabaseColumn(String attribute) {
-        if (attribute == null) {
-            return null;
+        if (attribute == null || !encryptionEnabled) {
+            return attribute;
         }
         if (attribute.startsWith(PREFIX)) {
             return attribute;
+        }
+        byte[] key = masterKeyBytes;
+        if (key == null) {
+            throw new IllegalStateException("Encryption master key is not initialized");
         }
 
         try {
@@ -71,7 +94,7 @@ public class EncryptedStringConverter implements AttributeConverter<String, Stri
             SECURE_RANDOM.nextBytes(iv);
 
             Cipher cipher = Cipher.getInstance(ALGORITHM);
-            SecretKey secretKey = new SecretKeySpec(masterKeyBytes, "AES");
+            SecretKey secretKey = new SecretKeySpec(key, "AES");
             GCMParameterSpec parameterSpec = new GCMParameterSpec(GCM_TAG_LENGTH_BITS, iv);
             cipher.init(Cipher.ENCRYPT_MODE, secretKey, parameterSpec);
 
@@ -84,8 +107,8 @@ public class EncryptedStringConverter implements AttributeConverter<String, Stri
 
             return PREFIX + Base64.getEncoder().encodeToString(byteBuffer.array());
         } catch (Exception e) {
-            log.error("Failed to encrypt sensitive attribute: {}", e.getMessage(), e);
-            throw new IllegalStateException("Failed to encrypt sensitive attribute: " + e.getMessage(), e);
+            log.error("Failed to encrypt sensitive attribute: {}", e.getMessage());
+            throw new IllegalStateException("Failed to encrypt sensitive attribute", e);
         }
     }
 
@@ -97,13 +120,17 @@ public class EncryptedStringConverter implements AttributeConverter<String, Stri
         if (!dbData.startsWith(PREFIX)) {
             return dbData;
         }
+        byte[] key = masterKeyBytes;
+        if (key == null) {
+            throw new IllegalStateException("Encryption master key is not initialized for decryption");
+        }
 
         try {
             String base64Payload = dbData.substring(PREFIX.length());
             byte[] combined = Base64.getDecoder().decode(base64Payload);
 
-            if (combined.length < GCM_IV_LENGTH_BYTES) {
-                return dbData;
+            if (combined.length <= GCM_IV_LENGTH_BYTES) {
+                throw new IllegalStateException("Corrupted encrypted payload: insufficient length");
             }
 
             ByteBuffer byteBuffer = ByteBuffer.wrap(combined);
@@ -114,15 +141,15 @@ public class EncryptedStringConverter implements AttributeConverter<String, Stri
             byteBuffer.get(ciphertext);
 
             Cipher cipher = Cipher.getInstance(ALGORITHM);
-            SecretKey secretKey = new SecretKeySpec(masterKeyBytes, "AES");
+            SecretKey secretKey = new SecretKeySpec(key, "AES");
             GCMParameterSpec parameterSpec = new GCMParameterSpec(GCM_TAG_LENGTH_BITS, iv);
             cipher.init(Cipher.DECRYPT_MODE, secretKey, parameterSpec);
 
             byte[] decrypted = cipher.doFinal(ciphertext);
             return new String(decrypted, StandardCharsets.UTF_8);
         } catch (Exception e) {
-            log.error("Failed to decrypt attribute, returning raw data: {}", e.getMessage());
-            return dbData;
+            log.error("Failed to decrypt encrypted attribute: {}", e.getMessage());
+            throw new IllegalStateException("Failed to decrypt sensitive attribute (wrong key or tampered data)", e);
         }
     }
 }

@@ -11,36 +11,37 @@ Orchestrator последовательно вызывает внешние се
 
 ## Стек
 
-- Java 21
-- Spring Boot 4.1.1
-- Spring Web MVC
-- OpenAPI 3 / Swagger UI (springdoc-openapi)
-- Spring Data JPA / Hibernate
-- PostgreSQL 17
-- Flyway
-- Maven
-- Docker Compose
-- JUnit 5, Mockito, MockMvc, MockRestServiceServer
+- Java 21 (LTS)
+- Spring Boot 4.1.1 / Spring Framework 7
+- Spring Web MVC + Jackson 3 (`tools.jackson.databind.json.JsonMapper`)
+- OpenAPI 3 / Swagger UI (`springdoc-openapi-starter-webmvc-ui` 3.2.0)
+- Spring Data JPA / Hibernate 7
+- PostgreSQL 17 + Flyway 12
+- Apache Kafka 3.8 (`spring-kafka` + idempotent producer)
+- Resilience4j Circuit Breaker 2.2.0
+- ShedLock 7.12.0 (координация распределённых планировщиков)
+- Micrometer + Prometheus + Spring Boot Actuator
+- Maven (с `maven-enforcer-plugin`) + Multi-stage Dockerfile + Docker Compose
+- JUnit 6, Mockito, MockMvc, MockRestServiceServer, Testcontainers 2.0.5
 
 ## Архитектура
 
 ```text
-CompositeOrderController
+CompositeOrderController (HTTP / RFC 9457 ProblemDetail / Pagination / SSE)
         |
         v
-CompositeOrderService
+CompositeOrderService (Application Layer: SagaLock, Tx Boundaries, After-Commit SSE)
         |
         v
-BookingOrchestrationService
+BookingOrchestrationService (Saga Coordinator) ---> SagaCompensator (Reverse /cancel)
+        |                                               |
+        +--> StepExecutor (Forward /book + SLA)         +--> OutboxService (Atomic in-TX)
+        |                                               |
+        +--> DatabaseLeaseSagaLock + SagaExecutionLock  +--> OutboxEventPublisher (ShedLock, Retry, Per-Order FIFO, DLQ)
         |
-        +--> CompositeOrderRepository
+        +--> CompositeOrderRepository (PostgreSQL)
         |
-        +--> BookingClientRegistry
-                  |
-                  +--> FLIGHT RestBookingClient
-                  +--> HOTEL RestBookingClient
-                  +--> INSURANCE RestBookingClient
-                  +--> TRANSFER RestBookingClient
+        +--> BookingClientRegistry ---> CircuitBreakerBookingClient -> RetryingBookingClient -> RestBookingClient
 ```
 
 `BookingClientRegistry` выбирает HTTP-клиент по `BookingType`. Orchestration service не содержит `switch` по URL внешних сервисов.
@@ -225,11 +226,12 @@ saga:
 
 Для масштабирования и интеграции с внешними потребителями (нотификации, биллинг, аналитика) без сильной связности (loose coupling) реализован паттерн **Transactional Outbox + Kafka Publisher**:
 
-- **Гарантия доставки**: события (`ORDER_CREATED`, `ORDER_PROCESSING`, `ORDER_COMPLETED`, `ORDER_CANCELLED`) атомарно сохраняются в таблицу `outbox_messages` в рамках транзакции заказа.
-- **Фоновый паблишер**: `OutboxEventPublisher` с заданной периодичностью считывает события в статусе `PENDING` и отправляет их в Kafka-топик `tamada.order-events`.
-- **Строгий порядок (FIFO)**: в качестве ключа партиционирования Kafka используется `aggregateId` (ID заказа), что гарантирует строгую последовательность обработки всех событий одного заказа.
-- **Заголовки**: сообщения обогащаются Kafka-заголовками `eventType`, `aggregateType`, `outboxId`.
-- **Перевод в SENT / FAILED**: после успешной отправки в брокер Kafka сообщение помечается `status = SENT`. При ошибке отправки статус меняется на `FAILED`.
+- **Атомарная гарантия сохранения**: события (`ORDER_CREATED`, `ORDER_PROCESSING`, `ORDER_COMPLETED`, `ORDER_FAILED`, `ORDER_CANCELLED`) сохраняются в партиционированную таблицу `outbox_messages` строго в той же транзакции БД, что и изменение статуса заказа.
+- **Координация реплик (ShedLock) и выборка `Slice`**: `OutboxEventPublisher` защищён `@SchedulerLock(name = "outboxPublishingLock")` и вычитывает готовые к отправке сообщения через `Slice` без `SELECT count(*)`.
+- **Per-Aggregate FIFO без глобального Head-of-Line Blocking**: ключом партиционирования Kafka служит `aggregateId` (ID заказа). При сбое отправки события заказа `A` откладываются только последующие события заказа `A`, тогда как события остальных заказов продолжают отправляться.
+- **Контролируемый Exponential Backoff и DLQ**: при временных сбоях Kafka сообщение остаётся в `PENDING` с `retry_count` и `next_retry_at` (`retryInitialDelay * 2^(attempt-1)` до `retryMaxDelay`). Маршрутизация в `tamada.order-events.DLQ` (`DEAD_LETTER`) или `FAILED` выполняется только после исчерпания `outbox.publisher.max-retries` (по умолчанию 5).
+- **Идемпотентный Kafka Producer**: включены `acks=all`, `enable.idempotence=true`, заголовки `eventType`, `aggregateType`, `outboxId` для дедупликации потребителями (at-least-once доставка с effectively-once обработкой).
+- **Автоматическое управление партициями**: `OutboxPartitionManager` под advisory lock заранее создаёт ежедневные RANGE-партиции и безопасно отсоединяет (`DETACH PARTITION ... CONCURRENTLY`) устаревшие полностью отправленные партиции.
 
 ## API
 
@@ -289,6 +291,14 @@ Content-Type: application/json
 ```http
 GET /api/v1/orders/{id}
 ```
+
+### Получить список заказов (пагинация и фильтрация)
+
+```http
+GET /api/v1/orders?status=COMPLETED&page=0&size=20&sort=createdAt,desc
+```
+
+Поддерживает фильтрацию по `status` и Spring `Pageable` (максимальный размер страницы ограничен `100`).
 
 ### Запустить бронирование / Возобновить оркестрацию (Синхронно / Асинхронно)
 
@@ -394,7 +404,7 @@ Accept: text/event-stream
 - `step-cancelled` — отмена/компенсация шага с указанием причины отмены;
 - `order-completed` / `order-cancelled` — итоговые события жизненного цикла заказа.
 
-Поддерживается параметр `?start=true` для автоматического запуска оркестрации при открытии SSE-потока.
+Поддерживается параметр `?start=true` для автоматического запуска оркестрации при открытии SSE-потока и заголовок `Last-Event-ID` для докачки пропущенных событий при переподключении (из ограниченного буфера событий заказа).
 Алиасы маршрута: `/api/v1/orders/{id}/stream`, `/api/v1/orders/{id}/sse`.
 
 ## Внешние сервисы
@@ -467,16 +477,19 @@ Accept: text/event-stream
 4. **История операций (`order_operation_history`)**: все операции (попытки бронирования, сбои, компенсации, пропуск шагов и ручные отмены) хронологически сохраняются в БД и доступны через endpoint `GET /api/v1/orders/{id}/history`, а также возвращаются в `OrderResponse`.
 5. **Server-Sent Events (SSE)**: все события сбоев, компенсаций и причин отмены транслируются в реальном времени подписчикам потока `GET /api/v1/orders/{id}/events`.
 
-Ошибки API Orchestrator возвращаются в едином формате:
+Ошибки API Orchestrator возвращаются в стандарте **RFC 9457 Problem Details** (`application/problem+json`) с сохранением обратной совместимости полей (`timestamp`, `status`, `error`, `message`, `path`, `correlationId`, `validationErrors`):
 
 ```json
 {
-  "timestamp": "2026-10-18T10:00:00Z",
+  "type": "urn:tamada:error:order-not-found",
+  "title": "Not Found",
   "status": 404,
+  "detail": "Order not found: ...",
+  "instance": "/api/v1/orders/...",
+  "timestamp": "2026-10-18T10:00:00Z",
   "error": "Not Found",
   "message": "Order not found: ...",
-  "path": "/api/v1/orders/...",
-  "validationErrors": null
+  "path": "/api/v1/orders/..."
 }
 ```
 
@@ -553,46 +566,39 @@ Password: tamada
   - Resilience4j защищает систему от каскадных сбоев при длительной недоступности внешних поставщиков.
 - **Graceful Shutdown**:
   - Пул потоков асинхронного выполнения `sagaTaskExecutor` настроен с параметрами `waitForTasksToCompleteOnShutdown(true)` и `awaitTerminationSeconds(30)`, обеспечивая завершение активных операций бронирования при остановке приложения.
-- **Изоляция блокировок (SagaLock Abstraction)**:
-  - Выделен чистый интерфейс `SagaLock` (DIP), изолирующий логику взаимного исключения от бизнес-логики саги и поддерживающий легкую замену in-memory реализации на Redis/Advisory Locks.
+- **Изоляция блокировок (`SagaLock` + `DatabaseLeaseSagaLock`)**:
+  - В PostgreSQL-окружении `DistributedSagaLock` комбинирует локальную блокировку `SagaExecutionLock` и кластерную lease-блокировку `DatabaseLeaseSagaLock` поверх таблицы `saga_locks` (без удержания соединений HikariCP во время внешних HTTP-вызовов).
+- **Шифрование ПДн и безопасность API**:
+  - Номера документов, телефоны и email шифруются AES-256-GCM (`EncryptedStringConverter`) с fail-fast проверкой целостности при расшифровке.
+  - При `security.api-key.enabled=true` `ApiKeyAuthFilter` защищает API и `/actuator/metrics`, `/actuator/prometheus`, `/actuator/info` (оставляя открытыми только `/actuator/health/**` и Swagger/OpenAPI).
+  - Секретные ключи задаются через переменные окружения (`SECURITY_API_KEY`, `ENCRYPTION_SECRET_KEY`).
 
 ## Тесты
 
 ```bash
-./mvnw test
+./mvnw clean verify
 ```
 
-Тесты не требуют реальных внешних сервисов или PostgreSQL:
-
-- Spring context использует H2;
-- HTTP-вызовы эмулируются через `MockRestServiceServer`;
-- Saga integration tests проверяют цепочку Controller → Service → Orchestrator → RestBookingClient → mock HTTP service.
-
-Покрыты успешное бронирование, частичные отказы, ошибки `409` и `500`, обратная компенсация, ручная отмена, ошибки внешнего `/cancel`, параллельная обработка, работа Transactional Outbox, DLQ маршрутизация, Idempotency-Key, Correlation ID, Micrometer метрики и Health Indicators.
-
-Текущий результат:
-
-```text
-Tests run: 288, Failures: 0, Errors: 0, Skipped: 0
-BUILD SUCCESS
-```
+- Юнит- и slice-тесты используют H2 (`MODE=PostgreSQL`), `MockMvc` и `MockRestServiceServer`.
+- Реальный интеграционный тест `PostgresAndKafkaTestcontainersIntegrationTest` использует **Testcontainers** (`postgres:17-alpine` + `apache/kafka:3.8.0`) для проверки Flyway-миграций (`V1`..`V14`), `saga_locks`, партиций Outbox и доставки в Kafka (автоматически пропускается, если локальный Docker daemon недоступен).
 
 ## Структура проекта
 
 ```text
 src/main/java/com/tamada/travel/orchestrator
 ├── client         # внешние HTTP-клиенты, DTO, Retrying, JitterStrategy и CircuitBreaker декораторы
-├── config         # конфигурация клиентов, Kafka, Resilience4j, ThreadPoolTaskExecutor, Properties
-├── controller     # REST API (синхронные и асинхронные эндпоинты 202 Accepted)
+├── config         # конфигурация клиентов, Kafka, Resilience4j, Virtual Threads, ShedLock, Properties
+├── controller     # REST API (пагинация, синхронные и 202 Accepted эндпоинты, SSE с Last-Event-ID)
 ├── dto            # API request/response и Outbox payloads
-├── exception      # иерархия доменных и клиентских исключений, GlobalExceptionHandler
+├── exception      # иерархия доменных исключений, ProblemDetailFactory, GlobalExceptionHandler
 ├── model          # CompositeOrder (Aggregate Root), BookingStep, OutboxMessage, OrderOperationHistory
-├── observability  # CorrelationIdFilter, MdcTaskDecorator, SagaOrchestratorHealthIndicator
+├── observability  # CorrelationIdFilter, ApiKeyAuthFilter, IdempotencyFilter, MdcTaskDecorator, SagaMetrics, HealthIndicator
 ├── repository     # Spring Data JPA репозитории
-└── service        # orchestration, SSE, Outbox, StepErrorMapper, SagaRecovery/Compensation workers
+└── service        # orchestration, DatabaseLeaseSagaLock, SSE, Outbox, StepErrorMapper, Recovery/Compensation workers
 ```
 
-Flyway migrations находятся в `src/main/resources/db/migration`.
+Flyway migrations (`V1`..`V14`) находятся в `src/main/resources/db/migration`.
+Architecture Decision Records находятся в `docs/adr`.
 
 
 ## Swagger / OpenAPI
@@ -600,9 +606,3 @@ Flyway migrations находятся в `src/main/resources/db/migration`.
 Интерактивная документация API доступна после запуска приложения:
 - **Swagger UI**: [http://localhost:8080/swagger-ui.html](http://localhost:8080/swagger-ui.html)
 - **OpenAPI Schema**: [http://localhost:8080/v3/api-docs](http://localhost:8080/v3/api-docs)
-## Ограничения
-
-В текущей версии не реализованы:
-
-- distributed transactions (2PC / XA);
-- отдельный workflow engine (Temporal / Camunda).

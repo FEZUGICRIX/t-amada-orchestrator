@@ -8,10 +8,10 @@ import com.tamada.travel.orchestrator.client.Sleeper;
 import com.tamada.travel.orchestrator.exception.ExternalBookingException;
 import com.tamada.travel.orchestrator.model.BookingType;
 import com.tamada.travel.orchestrator.observability.CorrelationIdClientInterceptor;
+import com.tamada.travel.orchestrator.observability.SagaMetrics;
 import io.github.resilience4j.circuitbreaker.CircuitBreaker;
 import io.github.resilience4j.circuitbreaker.CircuitBreakerConfig;
 import io.github.resilience4j.circuitbreaker.CircuitBreakerRegistry;
-import org.springframework.beans.factory.ObjectProvider;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnMissingBean;
 import org.springframework.boot.context.properties.EnableConfigurationProperties;
 import org.springframework.context.annotation.Bean;
@@ -34,7 +34,7 @@ public class BookingClientConfiguration {
     @ConditionalOnMissingBean
     public RestClient.Builder restClientBuilder(
             BookingServicesProperties properties,
-            ObjectProvider<CorrelationIdClientInterceptor> correlationIdInterceptorProvider
+            CorrelationIdClientInterceptor correlationIdInterceptor
     ) {
         Duration connectTimeout = properties.connectTimeout() != null
                 ? properties.connectTimeout()
@@ -52,13 +52,9 @@ public class BookingClientConfiguration {
         JdkClientHttpRequestFactory requestFactory = new JdkClientHttpRequestFactory(httpClient);
         requestFactory.setReadTimeout(readTimeout);
 
-        RestClient.Builder builder = RestClient.builder()
-                .requestFactory(requestFactory);
-
-        CorrelationIdClientInterceptor interceptor = correlationIdInterceptorProvider.getIfAvailable(CorrelationIdClientInterceptor::new);
-        builder.requestInterceptor(interceptor);
-
-        return builder;
+        return RestClient.builder()
+                .requestFactory(requestFactory)
+                .requestInterceptor(correlationIdInterceptor);
     }
 
     @Bean
@@ -95,7 +91,7 @@ public class BookingClientConfiguration {
             BookingServicesProperties properties,
             Sleeper sleeper,
             CircuitBreakerRegistry circuitBreakerRegistry,
-            ObjectProvider<com.tamada.travel.orchestrator.observability.SagaMetrics> sagaMetricsProvider) {
+            SagaMetrics sagaMetrics) {
         return createClient(
                 BookingType.FLIGHT,
                 builder,
@@ -105,7 +101,7 @@ public class BookingClientConfiguration {
                 properties,
                 sleeper,
                 circuitBreakerRegistry,
-                sagaMetricsProvider.getIfAvailable());
+                sagaMetrics);
     }
 
     @Bean
@@ -114,7 +110,7 @@ public class BookingClientConfiguration {
             BookingServicesProperties properties,
             Sleeper sleeper,
             CircuitBreakerRegistry circuitBreakerRegistry,
-            ObjectProvider<com.tamada.travel.orchestrator.observability.SagaMetrics> sagaMetricsProvider) {
+            SagaMetrics sagaMetrics) {
         return createClient(
                 BookingType.HOTEL,
                 builder,
@@ -124,7 +120,7 @@ public class BookingClientConfiguration {
                 properties,
                 sleeper,
                 circuitBreakerRegistry,
-                sagaMetricsProvider.getIfAvailable());
+                sagaMetrics);
     }
 
     @Bean
@@ -133,7 +129,7 @@ public class BookingClientConfiguration {
             BookingServicesProperties properties,
             Sleeper sleeper,
             CircuitBreakerRegistry circuitBreakerRegistry,
-            ObjectProvider<com.tamada.travel.orchestrator.observability.SagaMetrics> sagaMetricsProvider) {
+            SagaMetrics sagaMetrics) {
         return createClient(
                 BookingType.INSURANCE,
                 builder,
@@ -143,7 +139,7 @@ public class BookingClientConfiguration {
                 properties,
                 sleeper,
                 circuitBreakerRegistry,
-                sagaMetricsProvider.getIfAvailable());
+                sagaMetrics);
     }
 
     @Bean
@@ -152,7 +148,7 @@ public class BookingClientConfiguration {
             BookingServicesProperties properties,
             Sleeper sleeper,
             CircuitBreakerRegistry circuitBreakerRegistry,
-            ObjectProvider<com.tamada.travel.orchestrator.observability.SagaMetrics> sagaMetricsProvider) {
+            SagaMetrics sagaMetrics) {
         return createClient(
                 BookingType.TRANSFER,
                 builder,
@@ -162,7 +158,7 @@ public class BookingClientConfiguration {
                 properties,
                 sleeper,
                 circuitBreakerRegistry,
-                sagaMetricsProvider.getIfAvailable());
+                sagaMetrics);
     }
 
     private BookingClient createClient(
@@ -174,7 +170,7 @@ public class BookingClientConfiguration {
             BookingServicesProperties properties,
             Sleeper sleeper,
             CircuitBreakerRegistry circuitBreakerRegistry,
-            com.tamada.travel.orchestrator.observability.SagaMetrics metrics) {
+            SagaMetrics metrics) {
         BookingClient restClient = new RestBookingClient(
                 type,
                 builder.clone(),

@@ -9,6 +9,7 @@ import jakarta.validation.Valid;
 import jakarta.validation.constraints.NotNull;
 import jakarta.validation.constraints.Positive;
 import jakarta.validation.constraints.PositiveOrZero;
+import jakarta.validation.constraints.Size;
 
 import java.math.BigDecimal;
 import java.util.List;
@@ -34,6 +35,7 @@ public record ReplaceHotelRequest(
         Integer roomsCount,
 
         @ArraySchema(schema = @Schema(description = "Параметры каждого выбранного номера"))
+        @Size(max = 10, message = "Rooms must contain no more than 10 items")
         @JsonProperty("rooms")
         List<@NotNull(message = "Room must not be null") @Valid HotelRoomRequest> rooms
 ) {

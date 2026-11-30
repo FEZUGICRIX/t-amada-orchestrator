@@ -1,6 +1,7 @@
 package com.tamada.travel.orchestrator.observability;
 
-import com.fasterxml.jackson.databind.ObjectMapper;
+import com.tamada.travel.orchestrator.exception.PayloadTooLargeException;
+import com.tamada.travel.orchestrator.exception.ProblemDetailFactory;
 import com.tamada.travel.orchestrator.service.idempotency.IdempotencyAcquisition;
 import com.tamada.travel.orchestrator.service.idempotency.IdempotencyService;
 import jakarta.servlet.FilterChain;
@@ -11,13 +12,16 @@ import jakarta.servlet.http.HttpServletRequest;
 import jakarta.servlet.http.HttpServletRequestWrapper;
 import jakarta.servlet.http.HttpServletResponse;
 import lombok.extern.slf4j.Slf4j;
+import org.jspecify.annotations.Nullable;
 import org.springframework.core.Ordered;
 import org.springframework.core.annotation.Order;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.MediaType;
+import org.springframework.http.ProblemDetail;
 import org.springframework.stereotype.Component;
 import org.springframework.web.filter.OncePerRequestFilter;
 import org.springframework.web.util.ContentCachingResponseWrapper;
+import tools.jackson.databind.json.JsonMapper;
 
 import java.io.BufferedReader;
 import java.io.ByteArrayInputStream;
@@ -28,10 +32,7 @@ import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
 import java.time.Duration;
-import java.time.Instant;
 import java.util.HexFormat;
-import java.util.Map;
-import java.util.Objects;
 import java.util.Set;
 
 /**
@@ -49,26 +50,18 @@ public class IdempotencyFilter extends OncePerRequestFilter {
 
     public static final String HEADER_IDEMPOTENCY_KEY = "Idempotency-Key";
     public static final String HEADER_IDEMPOTENT_REPLAYED = "Idempotent-Replayed";
+    private static final int MAX_KEY_LENGTH = 128;
     private static final Set<String> MUTATING_METHODS = Set.of("POST", "PUT", "PATCH");
 
-    private final IdempotencyService idempotencyService;
-    private final ObjectMapper objectMapper;
-
-    @org.springframework.beans.factory.annotation.Autowired
-    public IdempotencyFilter(
-            org.springframework.beans.factory.ObjectProvider<IdempotencyService> idempotencyServiceProvider,
-            org.springframework.beans.factory.ObjectProvider<ObjectMapper> objectMapperProvider
-    ) {
-        this.idempotencyService = idempotencyServiceProvider.getIfAvailable();
-        this.objectMapper = objectMapperProvider.getIfAvailable(ObjectMapper::new);
-    }
+    private final @Nullable IdempotencyService idempotencyService;
+    private final JsonMapper jsonMapper;
 
     public IdempotencyFilter(
-            IdempotencyService idempotencyService,
-            ObjectMapper objectMapper
+            @Nullable IdempotencyService idempotencyService,
+            JsonMapper jsonMapper
     ) {
         this.idempotencyService = idempotencyService;
-        this.objectMapper = objectMapper != null ? objectMapper : new ObjectMapper();
+        this.jsonMapper = jsonMapper;
     }
 
     @Override
@@ -89,12 +82,19 @@ public class IdempotencyFilter extends OncePerRequestFilter {
         }
 
         idempotencyKey = idempotencyKey.trim();
+        if (idempotencyKey.length() > MAX_KEY_LENGTH) {
+            writeErrorResponse(response, HttpStatus.BAD_REQUEST, "invalid-idempotency-key",
+                    "Idempotency-Key header exceeds maximum length of " + MAX_KEY_LENGTH + " characters",
+                    request.getRequestURI());
+            return;
+        }
         CachedBodyHttpServletRequest requestWrapper;
         try {
             requestWrapper = new CachedBodyHttpServletRequest(request);
-        } catch (com.tamada.travel.orchestrator.exception.PayloadTooLargeException ex) {
+        } catch (PayloadTooLargeException ex) {
             log.warn("Payload too large on request to {}: {}", request.getRequestURI(), ex.getMessage());
-            writeErrorResponse(response, HttpStatus.valueOf(413), ex.getMessage(), request.getRequestURI());
+            writeErrorResponse(response, HttpStatus.CONTENT_TOO_LARGE, "payload-too-large",
+                    ex.getMessage(), request.getRequestURI());
             return;
         }
         ContentCachingResponseWrapper responseWrapper = new ContentCachingResponseWrapper(response);
@@ -128,12 +128,12 @@ public class IdempotencyFilter extends OncePerRequestFilter {
             }
             case CONFLICT -> {
                 log.warn("Idempotency conflict for key={}", idempotencyKey);
-                writeErrorResponse(response, HttpStatus.CONFLICT,
+                writeErrorResponse(response, HttpStatus.CONFLICT, "idempotency-conflict",
                         "A request with idempotency key '" + idempotencyKey + "' is currently being processed", requestPath);
             }
             case PAYLOAD_MISMATCH -> {
                 log.warn("Idempotency payload mismatch for key={}", idempotencyKey);
-                writeErrorResponse(response, HttpStatus.UNPROCESSABLE_CONTENT,
+                writeErrorResponse(response, HttpStatus.UNPROCESSABLE_CONTENT, "idempotency-payload-mismatch",
                         "Idempotency key '" + idempotencyKey + "' was previously used with a different request payload", requestPath);
             }
             case PROCEED -> {
@@ -161,19 +161,14 @@ public class IdempotencyFilter extends OncePerRequestFilter {
     private void writeErrorResponse(
             HttpServletResponse response,
             HttpStatus status,
+            String errorSlug,
             String message,
             String path
     ) throws IOException {
         response.setStatus(status.value());
-        response.setContentType(MediaType.APPLICATION_JSON_VALUE);
-        Map<String, Object> errorBody = Map.of(
-                "timestamp", Instant.now().toString(),
-                "status", status.value(),
-                "error", status.getReasonPhrase(),
-                "message", message,
-                "path", path
-        );
-        response.getWriter().write(objectMapper.writeValueAsString(errorBody));
+        response.setContentType(MediaType.APPLICATION_PROBLEM_JSON_VALUE);
+        ProblemDetail problem = ProblemDetailFactory.create(status, errorSlug, message, path, null);
+        response.getWriter().write(jsonMapper.writeValueAsString(problem));
     }
 
     private String computeSha256(byte[] data) {

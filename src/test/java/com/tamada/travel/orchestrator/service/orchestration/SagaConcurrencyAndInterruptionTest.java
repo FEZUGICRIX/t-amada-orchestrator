@@ -13,6 +13,8 @@ import com.tamada.travel.orchestrator.model.BookingType;
 import com.tamada.travel.orchestrator.model.CompositeOrder;
 import com.tamada.travel.orchestrator.repository.CompositeOrderRepository;
 import com.tamada.travel.orchestrator.service.BookingOrchestrationService;
+import com.tamada.travel.orchestrator.service.error.StepErrorMapper;
+import com.tamada.travel.orchestrator.service.error.UserErrorMessageResolver;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.springframework.test.util.ReflectionTestUtils;
@@ -21,6 +23,7 @@ import org.springframework.transaction.TransactionDefinition;
 import org.springframework.transaction.TransactionStatus;
 import org.springframework.transaction.support.SimpleTransactionStatus;
 import org.springframework.transaction.support.TransactionTemplate;
+import tools.jackson.databind.json.JsonMapper;
 
 import java.lang.reflect.Proxy;
 import java.time.Instant;
@@ -48,11 +51,32 @@ class SagaConcurrencyAndInterruptionTest {
         BookingClientRegistry registry = new BookingClientRegistry(List.of(mockFlightClient));
         TransactionTemplate transactionTemplate = new TransactionTemplate(new NoOpTransactionManager());
 
-        service = new BookingOrchestrationService(
-                createRepository(),
-                registry,
-                transactionTemplate
+        CompositeOrderRepository repository = createRepository();
+        StepResponseValidator validator = new StepResponseValidator();
+        UserErrorMessageResolver errorResolver = new UserErrorMessageResolver();
+        StepErrorMapper stepErrorMapper = new StepErrorMapper(errorResolver, JsonMapper.builder().build());
+        StepExecutor stepExecutor = new StepExecutor(registry, validator, repository, transactionTemplate);
+        SagaCompensator compensator = new SagaCompensator(
+                registry, validator, repository, transactionTemplate,
+                errorResolver, null, stepErrorMapper, null, null, null
         );
+
+        service = new BookingOrchestrationService(
+                repository,
+                transactionTemplate,
+                stepExecutor,
+                compensator,
+                new SagaExecutionLock(),
+                errorResolver,
+                null,
+                stepErrorMapper,
+                null,
+                null,
+                null,
+                null,
+                Runnable::run
+        );
+        service.setPartialCompensationEnabled(false);
     }
 
     @Test

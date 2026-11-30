@@ -25,6 +25,7 @@ public record CreateOrderRequest(
         @ArraySchema(
                 schema = @Schema(description = "Список пассажиров поездки")
         )
+        @Size(max = 20, message = "Passengers must contain no more than 20 items")
         @JsonAlias({"passengers"})
         List<@NotNull(message = "Passenger must not be null") @Valid PassengerRequest> passengers,
 

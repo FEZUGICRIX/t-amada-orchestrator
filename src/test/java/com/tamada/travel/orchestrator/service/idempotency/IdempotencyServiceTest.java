@@ -92,4 +92,26 @@ class IdempotencyServiceTest {
         service.markFailed("key-5");
         assertEquals(IdempotencyStatus.FAILED, record.getStatus());
     }
+
+    @Test
+    void shouldReturnPayloadMismatchWhenSameKeyUsedOnDifferentPath() {
+        IdempotencyRecord record = new IdempotencyRecord("key-6", "/api/v1/orders", "hashMatch", IdempotencyStatus.COMPLETED, Instant.now().plusSeconds(60));
+        when(repository.findByKey("key-6")).thenReturn(Optional.of(record));
+
+        IdempotencyAcquisition acquisition = service.acquire("key-6", "/api/v1/orders/other/start", "hashMatch", Duration.ofMinutes(2));
+
+        assertEquals(IdempotencyAcquisition.Outcome.PAYLOAD_MISMATCH, acquisition.outcome());
+        verify(repository, never()).save(any());
+    }
+
+    @Test
+    void shouldReturnConflictWhenExpiredTakeoverHitsOptimisticLockRace() {
+        IdempotencyRecord expired = new IdempotencyRecord("key-7", "/api/v1/orders", "hash7", IdempotencyStatus.IN_PROGRESS, Instant.now().minusSeconds(30));
+        when(repository.findByKey("key-7")).thenReturn(Optional.of(expired));
+        when(repository.save(any())).thenThrow(new org.springframework.orm.ObjectOptimisticLockingFailureException(IdempotencyRecord.class, "key-7"));
+
+        IdempotencyAcquisition acquisition = service.acquire("key-7", "/api/v1/orders", "hash7", Duration.ofMinutes(2));
+
+        assertEquals(IdempotencyAcquisition.Outcome.CONFLICT, acquisition.outcome());
+    }
 }

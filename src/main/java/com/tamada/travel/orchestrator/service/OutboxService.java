@@ -1,8 +1,5 @@
 package com.tamada.travel.orchestrator.service;
 
-import com.fasterxml.jackson.core.JsonProcessingException;
-import com.fasterxml.jackson.databind.ObjectMapper;
-import com.fasterxml.jackson.datatype.jsr310.JavaTimeModule;
 import com.tamada.travel.orchestrator.dto.outbox.OrderCreatedOutboxPayload;
 import com.tamada.travel.orchestrator.model.CompositeOrder;
 import com.tamada.travel.orchestrator.model.OutboxMessage;
@@ -10,9 +7,10 @@ import com.tamada.travel.orchestrator.model.Passenger;
 import com.tamada.travel.orchestrator.model.PassengerType;
 import com.tamada.travel.orchestrator.repository.OutboxRepository;
 import lombok.extern.slf4j.Slf4j;
-import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
+import tools.jackson.core.JacksonException;
+import tools.jackson.databind.json.JsonMapper;
 
 import java.time.Instant;
 import java.util.List;
@@ -29,17 +27,14 @@ public class OutboxService {
     public static final String EVENT_ORDER_FAILED = "ORDER_FAILED";
 
     private final OutboxRepository outboxRepository;
-    private final ObjectMapper objectMapper;
+    private final JsonMapper jsonMapper;
 
-    @Autowired
     public OutboxService(
             OutboxRepository outboxRepository,
-            @Autowired(required = false) ObjectMapper objectMapper
+            JsonMapper jsonMapper
     ) {
         this.outboxRepository = outboxRepository;
-        this.objectMapper = objectMapper != null
-                ? objectMapper
-                : new ObjectMapper().registerModule(new JavaTimeModule());
+        this.jsonMapper = jsonMapper;
     }
 
     @Transactional
@@ -72,8 +67,8 @@ public class OutboxService {
         OrderCreatedOutboxPayload payload = buildPayload(order);
         String jsonPayload;
         try {
-            jsonPayload = objectMapper.writeValueAsString(payload);
-        } catch (JsonProcessingException e) {
+            jsonPayload = jsonMapper.writeValueAsString(payload);
+        } catch (JacksonException e) {
             log.error("Failed to serialize outbox payload for order {}, event {}", order.getId(), eventType, e);
             throw new IllegalStateException("Could not serialize outbox payload", e);
         }

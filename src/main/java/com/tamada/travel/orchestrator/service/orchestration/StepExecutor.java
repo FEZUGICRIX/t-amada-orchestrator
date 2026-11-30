@@ -1,6 +1,5 @@
 package com.tamada.travel.orchestrator.service.orchestration;
 
-import com.tamada.travel.orchestrator.client.BookingClient;
 import com.tamada.travel.orchestrator.client.BookingClientRegistry;
 import com.tamada.travel.orchestrator.client.dto.BookingRequest;
 import com.tamada.travel.orchestrator.client.dto.BookingResponse;
@@ -11,12 +10,15 @@ import com.tamada.travel.orchestrator.model.BookingStep;
 import com.tamada.travel.orchestrator.model.BookingType;
 import com.tamada.travel.orchestrator.model.CompositeOrder;
 import com.tamada.travel.orchestrator.model.PassengerType;
+import com.tamada.travel.orchestrator.observability.SagaMetrics;
 import com.tamada.travel.orchestrator.repository.CompositeOrderRepository;
-import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.stereotype.Component;
 import org.springframework.transaction.support.TransactionTemplate;
 
+import java.math.BigDecimal;
+import java.time.Duration;
 import java.util.List;
 import java.util.Objects;
 import java.util.UUID;
@@ -24,10 +26,9 @@ import java.util.function.Supplier;
 
 /**
  * Исполнитель отдельного шага бронирования (forward transaction).
- * Отвечает за вызов внешнего сервиса, валидацию ответа и фиксацию статуса шага в БД.
+ * Отвечает за вызов внешнего сервиса, валидацию ответа, запись длительности вызова и фиксацию статуса шага в БД.
  */
 @Component
-@RequiredArgsConstructor
 @Slf4j
 public class StepExecutor {
 
@@ -35,6 +36,31 @@ public class StepExecutor {
     private final StepResponseValidator responseValidator;
     private final CompositeOrderRepository repository;
     private final TransactionTemplate transactionTemplate;
+    private final SagaMetrics metrics;
+
+    public StepExecutor(
+            BookingClientRegistry clientRegistry,
+            StepResponseValidator responseValidator,
+            CompositeOrderRepository repository,
+            TransactionTemplate transactionTemplate
+    ) {
+        this(clientRegistry, responseValidator, repository, transactionTemplate, null);
+    }
+
+    @Autowired
+    public StepExecutor(
+            BookingClientRegistry clientRegistry,
+            StepResponseValidator responseValidator,
+            CompositeOrderRepository repository,
+            TransactionTemplate transactionTemplate,
+            SagaMetrics metrics
+    ) {
+        this.clientRegistry = clientRegistry;
+        this.responseValidator = responseValidator;
+        this.repository = repository;
+        this.transactionTemplate = transactionTemplate;
+        this.metrics = metrics;
+    }
 
     public StepExecutionResult executeStep(
             UUID orderId,
@@ -42,11 +68,14 @@ public class StepExecutor {
             BookingType type,
             UUID resourceId
     ) {
+        long startNanos = System.nanoTime();
+        boolean callSucceeded = false;
         try {
-            BookingRequest request = buildBookingRequest(orderId, bookingReference, type, resourceId);
+            BookingRequest request = buildBookingRequest(orderId, bookingReference, resourceId);
             BookingResponse response = clientRegistry.book(type, request);
 
             responseValidator.validateBookingResponse(bookingReference, response);
+            callSucceeded = true;
 
             inTransaction(() -> {
                 findBookingStep(orderId, bookingReference).confirm(response.id().toString());
@@ -75,15 +104,24 @@ public class StepExecutor {
                     exception.getMessage()
             );
             return new StepExecutionResult.Failure(exception);
+        } finally {
+            if (metrics != null) {
+                metrics.recordBookingClientDuration(
+                        type,
+                        "book",
+                        callSucceeded,
+                        Duration.ofNanos(Math.max(0L, System.nanoTime() - startNanos))
+                );
+            }
         }
     }
 
-    private BookingRequest buildBookingRequest(UUID orderId, UUID bookingReference, BookingType type, UUID resourceId) {
+    private BookingRequest buildBookingRequest(UUID orderId, UUID bookingReference, UUID resourceId) {
         try {
             return inTransaction(() -> {
                 CompositeOrder order = findOrder(orderId);
                 BookingStep step = order.findBookingStep(bookingReference).orElse(null);
-                java.math.BigDecimal price = (step != null && step.getPrice() != null && step.getPrice().compareTo(java.math.BigDecimal.ZERO) > 0)
+                BigDecimal price = (step != null && step.getPrice() != null && step.getPrice().compareTo(BigDecimal.ZERO) > 0)
                         ? step.getPrice()
                         : null;
 

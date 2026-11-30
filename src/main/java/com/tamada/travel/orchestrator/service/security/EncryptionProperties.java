@@ -1,13 +1,15 @@
 package com.tamada.travel.orchestrator.service.security;
 
 import org.springframework.boot.context.properties.ConfigurationProperties;
+import org.springframework.boot.context.properties.bind.ConstructorBinding;
+import org.springframework.boot.context.properties.bind.DefaultValue;
 
 @ConfigurationProperties(prefix = "security.encryption")
 public record EncryptionProperties(
-        boolean enabled,
+        @DefaultValue("true") boolean enabled,
         String secretKey
 ) {
-    public EncryptionProperties() {
-        this(true, "tamada-secret-encryption-key-256bit-ok!");
+    @ConstructorBinding
+    public EncryptionProperties {
     }
 }

@@ -83,4 +83,17 @@ class CorrelationIdFilterTest {
         assertEquals("test-trace-777", asyncCorrId.get());
         assertEquals(orderId.toString(), asyncOrderId.get());
     }
+
+    @Test
+    void shouldSanitizeCrlfControlCharactersAndSetNoSniffHeader() throws ServletException, IOException {
+        MockHttpServletRequest request = new MockHttpServletRequest();
+        request.addHeader(CorrelationIdContext.HEADER_CORRELATION_ID, "corr-123\r\nFAKE_LOG_LINE");
+        MockHttpServletResponse response = new MockHttpServletResponse();
+
+        AtomicReference<String> captured = new AtomicReference<>();
+        filter.doFilterInternal(request, response, (req, res) -> captured.set(CorrelationIdContext.getCorrelationId()));
+
+        assertEquals("corr-123FAKE_LOG_LINE", captured.get());
+        assertEquals("nosniff", response.getHeader("X-Content-Type-Options"));
+    }
 }

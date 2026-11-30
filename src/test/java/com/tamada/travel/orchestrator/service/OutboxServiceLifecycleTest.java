@@ -1,7 +1,5 @@
 package com.tamada.travel.orchestrator.service;
 
-import com.fasterxml.jackson.databind.ObjectMapper;
-import com.fasterxml.jackson.datatype.jsr310.JavaTimeModule;
 import com.tamada.travel.orchestrator.model.BookingType;
 import com.tamada.travel.orchestrator.model.CompositeOrder;
 import com.tamada.travel.orchestrator.model.OutboxMessage;
@@ -13,6 +11,7 @@ import org.junit.jupiter.api.extension.ExtendWith;
 import org.mockito.Mock;
 import org.mockito.junit.jupiter.MockitoExtension;
 import org.springframework.test.util.ReflectionTestUtils;
+import tools.jackson.databind.json.JsonMapper;
 
 import java.math.BigDecimal;
 import java.util.UUID;
@@ -32,8 +31,8 @@ class OutboxServiceLifecycleTest {
 
     @BeforeEach
     void setUp() {
-        ObjectMapper objectMapper = new ObjectMapper().registerModule(new JavaTimeModule());
-        outboxService = new OutboxService(outboxRepository, objectMapper);
+        JsonMapper jsonMapper = JsonMapper.builder().build();
+        outboxService = new OutboxService(outboxRepository, jsonMapper);
     }
 
     @Test

@@ -19,16 +19,16 @@ import java.util.UUID;
 @Repository
 public interface OutboxRepository extends JpaRepository<OutboxMessage, UUID> {
 
-    @Query(value = """
-            SELECT * FROM outbox_messages
-            WHERE status = :status
-            ORDER BY created_at ASC
-            LIMIT :limit
-            FOR UPDATE SKIP LOCKED
-            """, nativeQuery = true)
-    List<OutboxMessage> findAndLockPendingMessages(@Param("status") String status, @Param("limit") int limit);
-
     Slice<OutboxMessage> findByStatusOrderByCreatedAtAsc(OutboxStatus status, Pageable pageable);
+
+    @Query("""
+            SELECT m
+            FROM OutboxMessage m
+            WHERE m.status = com.tamada.travel.orchestrator.model.OutboxStatus.PENDING
+              AND (m.nextRetryAt IS NULL OR m.nextRetryAt <= :now)
+            ORDER BY m.createdAt ASC
+            """)
+    Slice<OutboxMessage> findReadyPendingMessages(@Param("now") Instant now, Pageable pageable);
 
     List<OutboxMessage> findByStatusOrderByCreatedAtAsc(OutboxStatus status);
 
@@ -41,7 +41,8 @@ public interface OutboxRepository extends JpaRepository<OutboxMessage, UUID> {
     @Query("""
             UPDATE OutboxMessage m
             SET m.status = :status,
-                m.processedAt = :processedAt
+                m.processedAt = :processedAt,
+                m.nextRetryAt = null
             WHERE m.id IN :ids
             """)
     int updateStatusByIds(

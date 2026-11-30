@@ -1,6 +1,5 @@
 package com.tamada.travel.orchestrator.observability;
 
-import com.fasterxml.jackson.databind.ObjectMapper;
 import com.tamada.travel.orchestrator.model.IdempotencyRecord;
 import com.tamada.travel.orchestrator.model.IdempotencyStatus;
 import com.tamada.travel.orchestrator.service.idempotency.IdempotencyAcquisition;
@@ -11,6 +10,7 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.springframework.mock.web.MockHttpServletRequest;
 import org.springframework.mock.web.MockHttpServletResponse;
+import tools.jackson.databind.json.JsonMapper;
 
 import java.io.IOException;
 import java.time.Instant;
@@ -28,7 +28,7 @@ class IdempotencyFilterTest {
     @BeforeEach
     void setUp() {
         service = mock(IdempotencyService.class);
-        filter = new IdempotencyFilter(service, new ObjectMapper());
+        filter = new IdempotencyFilter(service, JsonMapper.builder().build());
         filterChain = mock(FilterChain.class);
     }
 

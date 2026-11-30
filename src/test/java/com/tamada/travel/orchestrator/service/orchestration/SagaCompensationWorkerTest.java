@@ -43,7 +43,7 @@ class SagaCompensationWorkerTest {
     void setUp() {
         clock = Clock.fixed(fixedNow, ZoneId.of("UTC"));
         properties = new SagaCompensationProperties(true, Duration.ofMinutes(2), Duration.ofSeconds(60), Duration.ofSeconds(60));
-        worker = new SagaCompensationWorker(repository, orderService, properties, clock);
+        worker = new SagaCompensationWorker(orderService, properties, clock, new SagaWatchdogService(repository, orderService, clock));
     }
 
     @Test
@@ -104,7 +104,9 @@ class SagaCompensationWorkerTest {
     @Test
     void shouldSkipWhenDisabled() {
         SagaCompensationProperties disabledProps = new SagaCompensationProperties(false, Duration.ofMinutes(2), Duration.ofSeconds(60), Duration.ofSeconds(60));
-        SagaCompensationWorker disabledWorker = new SagaCompensationWorker(repository, orderService, disabledProps, clock);
+        SagaCompensationWorker disabledWorker = new SagaCompensationWorker(
+                orderService, disabledProps, clock, new SagaWatchdogService(repository, orderService, clock)
+        );
 
         disabledWorker.onApplicationReady();
         disabledWorker.scheduledCompensation();

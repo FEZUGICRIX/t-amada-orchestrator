@@ -221,7 +221,7 @@ Content-Type: application/json
 
 
 ### 3. Получить заказ по ID
-GET {{baseUrl}}/api/v1/orders/{{orderId}}
+GET {{baseUrl}}/api/v1/orders/{{01a22231-2a43-7980-b680-cc9774eaadd0}}
 
 
 ### =========================

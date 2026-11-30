@@ -1,15 +1,13 @@
 package com.tamada.travel.orchestrator.service.error;
 
-import com.fasterxml.jackson.core.JsonProcessingException;
-import com.fasterxml.jackson.databind.ObjectMapper;
 import com.tamada.travel.orchestrator.dto.error.StepErrorDetailsResponse;
 import com.tamada.travel.orchestrator.exception.ExternalBookingException;
 import com.tamada.travel.orchestrator.model.BookingType;
-import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.stereotype.Component;
+import tools.jackson.core.JacksonException;
+import tools.jackson.databind.json.JsonMapper;
 
 import java.time.Instant;
-import java.util.Objects;
 
 /**
  * Преобразователь технических ошибок внешних поставщиков в структурированные детали,
@@ -19,15 +17,14 @@ import java.util.Objects;
 public class StepErrorMapper {
 
     private final UserErrorMessageResolver messageResolver;
-    private final ObjectMapper objectMapper;
+    private final JsonMapper jsonMapper;
 
-    @Autowired
     public StepErrorMapper(
             UserErrorMessageResolver messageResolver,
-            @Autowired(required = false) ObjectMapper objectMapper
+            JsonMapper jsonMapper
     ) {
-        this.messageResolver = Objects.requireNonNull(messageResolver, "messageResolver must not be null");
-        this.objectMapper = objectMapper != null ? objectMapper : new ObjectMapper();
+        this.messageResolver = messageResolver;
+        this.jsonMapper = jsonMapper;
     }
 
     public StepErrorInfo mapBookingError(BookingType type, RuntimeException exception) {
@@ -70,8 +67,8 @@ public class StepErrorMapper {
             return null;
         }
         try {
-            return objectMapper.writeValueAsString(details);
-        } catch (JsonProcessingException e) {
+            return jsonMapper.writeValueAsString(details);
+        } catch (JacksonException e) {
             return null;
         }
     }

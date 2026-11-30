@@ -55,4 +55,12 @@ class EncryptedStringConverterTest {
         assertNull(converter.convertToDatabaseColumn(null));
         assertNull(converter.convertToEntityAttribute(null));
     }
+
+    @Test
+    void shouldFailFastWhenEncryptedPayloadIsTamperedOrKeyWrong() {
+        String encrypted = converter.convertToDatabaseColumn("secret-passport-123");
+        String tampered = encrypted.substring(0, encrypted.length() - 2) + "AA";
+
+        assertThrows(IllegalStateException.class, () -> converter.convertToEntityAttribute(tampered));
+    }
 }

@@ -1,14 +1,19 @@
 package com.tamada.travel.orchestrator.config;
 
 import org.springframework.boot.context.properties.ConfigurationProperties;
+import org.springframework.boot.context.properties.bind.ConstructorBinding;
+import org.springframework.boot.context.properties.bind.DefaultValue;
 
 @ConfigurationProperties(prefix = "security.api-key")
 public record SecurityProperties(
-        boolean enabled,
-        String headerName,
+        @DefaultValue("false") boolean enabled,
+        @DefaultValue("X-API-KEY") String headerName,
         String apiKey
 ) {
-    public SecurityProperties() {
-        this(false, "X-API-KEY", "tamada-orchestrator-api-key-production");
+    @ConstructorBinding
+    public SecurityProperties {
+        if (headerName == null || headerName.isBlank()) {
+            headerName = "X-API-KEY";
+        }
     }
 }

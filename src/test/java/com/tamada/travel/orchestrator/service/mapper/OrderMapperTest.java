@@ -9,6 +9,7 @@ import com.tamada.travel.orchestrator.model.PassengerType;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.springframework.test.util.ReflectionTestUtils;
+import tools.jackson.databind.json.JsonMapper;
 
 import java.math.BigDecimal;
 import java.time.LocalDate;
@@ -24,7 +25,7 @@ class OrderMapperTest {
 
     @BeforeEach
     void setUp() {
-        mapper = new OrderMapper();
+        mapper = new OrderMapper(JsonMapper.builder().build());
     }
 
     @Test

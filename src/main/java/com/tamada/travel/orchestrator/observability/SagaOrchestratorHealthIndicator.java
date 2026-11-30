@@ -5,7 +5,6 @@ import com.tamada.travel.orchestrator.repository.OutboxRepository;
 import io.github.resilience4j.circuitbreaker.CircuitBreaker;
 import io.github.resilience4j.circuitbreaker.CircuitBreakerRegistry;
 import lombok.RequiredArgsConstructor;
-import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.health.contributor.Health;
 import org.springframework.boot.health.contributor.HealthIndicator;
 import org.springframework.data.domain.PageRequest;
@@ -16,23 +15,22 @@ import java.util.Map;
 
 /**
  * Индикатор состояния Saga Orchestrator для Spring Boot Actuator (/actuator/health).
- * Проверяет состояние цепей Circuit Breaker и наличие застрявших сообщений в очереди Outbox.
+ * Проверяет состояние цепей Circuit Breaker и переполнение очереди Outbox.
  */
 @Component("sagaOrchestrator")
 @RequiredArgsConstructor
 public class SagaOrchestratorHealthIndicator implements HealthIndicator {
 
-    private final OutboxRepository outboxRepository;
+    static final int OUTBOX_BACKLOG_WARNING_THRESHOLD = 1000;
 
-    @Autowired(required = false)
-    private CircuitBreakerRegistry circuitBreakerRegistry;
+    private final OutboxRepository outboxRepository;
+    private final CircuitBreakerRegistry circuitBreakerRegistry;
 
     @Override
     public Health health() {
         Health.Builder builder = Health.up();
         Map<String, Object> details = new LinkedHashMap<>();
 
-        // Проверяем состояние Circuit Breakers
         boolean anyCircuitOpen = false;
         if (circuitBreakerRegistry != null) {
             Map<String, String> cbStates = new LinkedHashMap<>();
@@ -46,19 +44,24 @@ public class SagaOrchestratorHealthIndicator implements HealthIndicator {
             details.put("circuitBreakers", cbStates);
         }
 
-        // Проверяем наличие сообщений в очереди Outbox
+        boolean backlogHigh = false;
         try {
-            int pendingCount = outboxRepository.findByStatusOrderByCreatedAtAsc(
+            int pendingBatchCount = outboxRepository.findByStatusOrderByCreatedAtAsc(
                     OutboxStatus.PENDING,
-                    PageRequest.of(0, 100)
+                    PageRequest.of(0, OUTBOX_BACKLOG_WARNING_THRESHOLD + 1)
             ).getNumberOfElements();
-            details.put("outboxPendingBatchCount", pendingCount);
+            details.put("outboxPendingBatchCount", pendingBatchCount);
+            if (pendingBatchCount >= OUTBOX_BACKLOG_WARNING_THRESHOLD) {
+                backlogHigh = true;
+            }
         } catch (Exception e) {
             details.put("outboxCheckError", e.getMessage());
         }
 
         if (anyCircuitOpen) {
             builder.status("CIRCUIT_OPEN").withDetails(details);
+        } else if (backlogHigh) {
+            builder.status("OUTBOX_BACKLOG_HIGH").withDetails(details);
         } else {
             builder.withDetails(details);
         }

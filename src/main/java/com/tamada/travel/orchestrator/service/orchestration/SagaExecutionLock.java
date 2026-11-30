@@ -3,7 +3,6 @@ package com.tamada.travel.orchestrator.service.orchestration;
 import com.tamada.travel.orchestrator.exception.InvalidStateTransitionException;
 import com.tamada.travel.orchestrator.observability.CorrelationIdContext;
 import lombok.extern.slf4j.Slf4j;
-import org.springframework.stereotype.Component;
 
 import java.time.Duration;
 import java.util.UUID;
@@ -18,7 +17,6 @@ import java.util.function.Supplier;
  * вызовах операций оркестрации, до-оркестрации и отмены одного и того же заказа внутри JVM.
  * Использует атомарный подсчет ссылок для безопасного удаления неиспользуемых блокировок.
  */
-@Component
 @Slf4j
 public class SagaExecutionLock implements SagaLock {
 

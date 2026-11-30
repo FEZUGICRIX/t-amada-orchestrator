@@ -1,11 +1,9 @@
 package com.tamada.travel.orchestrator;
 
-import com.fasterxml.jackson.databind.ObjectMapper;
 import com.tamada.travel.orchestrator.client.BookingClient;
 import com.tamada.travel.orchestrator.client.BookingClientRegistry;
 import com.tamada.travel.orchestrator.client.RestBookingClient;
 import com.tamada.travel.orchestrator.controller.CompositeOrderController;
-import com.tamada.travel.orchestrator.dto.OrderResponse;
 import com.tamada.travel.orchestrator.exception.GlobalExceptionHandler;
 import com.tamada.travel.orchestrator.model.BookingStatus;
 import com.tamada.travel.orchestrator.model.BookingStep;
@@ -13,15 +11,16 @@ import com.tamada.travel.orchestrator.model.BookingType;
 import com.tamada.travel.orchestrator.model.CompositeOrder;
 import com.tamada.travel.orchestrator.model.OrderStatus;
 import com.tamada.travel.orchestrator.repository.CompositeOrderRepository;
-import com.tamada.travel.orchestrator.repository.OrderOperationHistoryRepository;
 import com.tamada.travel.orchestrator.service.BookingOrchestrationService;
 import com.tamada.travel.orchestrator.service.CompositeOrderService;
+import com.tamada.travel.orchestrator.service.error.StepErrorMapper;
 import com.tamada.travel.orchestrator.service.error.UserErrorMessageResolver;
 import com.tamada.travel.orchestrator.service.mapper.OrderMapper;
 import com.tamada.travel.orchestrator.service.orchestration.SagaCompensator;
 import com.tamada.travel.orchestrator.service.orchestration.SagaExecutionLock;
 import com.tamada.travel.orchestrator.service.orchestration.StepExecutor;
 import com.tamada.travel.orchestrator.service.orchestration.StepResponseValidator;
+import com.tamada.travel.orchestrator.service.sse.LocalOrderEventBroadcaster;
 import com.tamada.travel.orchestrator.service.sse.OrderSseService;
 import com.tamada.travel.orchestrator.service.validation.OrderValidator;
 import org.junit.jupiter.api.BeforeEach;
@@ -39,6 +38,7 @@ import org.springframework.transaction.TransactionStatus;
 import org.springframework.transaction.support.SimpleTransactionStatus;
 import org.springframework.transaction.support.TransactionTemplate;
 import org.springframework.web.client.RestClient;
+import tools.jackson.databind.json.JsonMapper;
 
 import java.lang.reflect.Proxy;
 import java.net.URI;
@@ -62,13 +62,12 @@ class OrderErrorAndSseIntegrationTest {
     private CompositeOrderService orderService;
     private OrderSseService sseService;
     private MockMvc mockMvc;
-    private ObjectMapper objectMapper;
 
     @BeforeEach
     void setUp() {
-        objectMapper = new ObjectMapper();
+        JsonMapper jsonMapper = JsonMapper.builder().build();
         UserErrorMessageResolver errorResolver = new UserErrorMessageResolver();
-        sseService = new OrderSseService();
+        sseService = new OrderSseService(new LocalOrderEventBroadcaster());
 
         List<BookingClient> clients = new ArrayList<>();
         for (BookingType type : BookingType.values()) {
@@ -93,7 +92,10 @@ class OrderErrorAndSseIntegrationTest {
         TransactionTemplate txTemplate = new TransactionTemplate(new NoOpTransactionManager());
 
         StepExecutor stepExecutor = new StepExecutor(registry, validator, repository, txTemplate);
-        SagaCompensator compensator = new SagaCompensator(registry, validator, repository, txTemplate, errorResolver, sseService, objectMapper);
+        StepErrorMapper stepErrorMapper = new StepErrorMapper(errorResolver, jsonMapper);
+        SagaCompensator compensator = new SagaCompensator(
+                registry, validator, repository, txTemplate, errorResolver, sseService, stepErrorMapper, null, null, null
+        );
         SagaExecutionLock lock = new SagaExecutionLock();
 
         BookingOrchestrationService orchestrationService = new BookingOrchestrationService(
@@ -104,10 +106,16 @@ class OrderErrorAndSseIntegrationTest {
                 lock,
                 errorResolver,
                 sseService,
-                objectMapper
+                stepErrorMapper,
+                null,
+                null,
+                null,
+                null,
+                Runnable::run
         );
+        orchestrationService.setPartialCompensationEnabled(false);
 
-        OrderMapper orderMapper = new OrderMapper(objectMapper);
+        OrderMapper orderMapper = new OrderMapper(jsonMapper);
         orderService = new CompositeOrderService(
                 repository,
                 orchestrationService,
@@ -115,7 +123,10 @@ class OrderErrorAndSseIntegrationTest {
                 new OrderValidator(),
                 orderMapper,
                 null,
-                sseService
+                sseService,
+                Runnable::run,
+                compensator,
+                null
         );
 
         CompositeOrderController controller = new CompositeOrderController(orderService);

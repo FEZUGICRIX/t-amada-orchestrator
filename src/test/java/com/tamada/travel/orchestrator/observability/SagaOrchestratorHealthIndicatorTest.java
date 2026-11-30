@@ -14,7 +14,6 @@ import org.mockito.junit.jupiter.MockitoExtension;
 import org.springframework.boot.health.contributor.Health;
 import org.springframework.data.domain.Pageable;
 import org.springframework.data.domain.SliceImpl;
-import org.springframework.test.util.ReflectionTestUtils;
 
 import java.util.List;
 
@@ -35,8 +34,7 @@ class SagaOrchestratorHealthIndicatorTest {
     @BeforeEach
     void setUp() {
         registry = CircuitBreakerRegistry.of(CircuitBreakerConfig.ofDefaults());
-        healthIndicator = new SagaOrchestratorHealthIndicator(outboxRepository);
-        ReflectionTestUtils.setField(healthIndicator, "circuitBreakerRegistry", registry);
+        healthIndicator = new SagaOrchestratorHealthIndicator(outboxRepository, registry);
     }
 
     @Test
@@ -66,5 +64,19 @@ class SagaOrchestratorHealthIndicatorTest {
 
         assertEquals("CIRCUIT_OPEN", health.getStatus().getCode());
         assertEquals(1, health.getDetails().get("outboxPendingBatchCount"));
+    }
+
+    @Test
+    void shouldReportOutboxBacklogHighWhenPendingMessagesReachThreshold() {
+        List<OutboxMessage> thousandMessages = java.util.Collections.nCopies(
+                1000, new OutboxMessage("COMPOSITE_ORDER", "1", "ORDER_CREATED", "{}")
+        );
+        when(outboxRepository.findByStatusOrderByCreatedAtAsc(eq(OutboxStatus.PENDING), any(Pageable.class)))
+                .thenReturn(new SliceImpl<>(thousandMessages));
+
+        Health health = healthIndicator.health();
+
+        assertEquals("OUTBOX_BACKLOG_HIGH", health.getStatus().getCode());
+        assertEquals(1000, health.getDetails().get("outboxPendingBatchCount"));
     }
 }

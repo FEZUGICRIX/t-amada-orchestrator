@@ -2,7 +2,6 @@ package com.tamada.travel.orchestrator.service;
 
 import com.tamada.travel.orchestrator.config.OutboxPartitionProperties;
 import lombok.extern.slf4j.Slf4j;
-import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.context.event.ApplicationReadyEvent;
 import org.springframework.boot.context.properties.EnableConfigurationProperties;
 import org.springframework.context.event.EventListener;
@@ -17,7 +16,6 @@ import java.time.LocalDate;
 import java.time.ZoneOffset;
 import java.time.format.DateTimeFormatter;
 import java.util.List;
-import java.util.Objects;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
@@ -49,15 +47,10 @@ public class OutboxPartitionManager {
     private final OutboxPartitionProperties properties;
     private final Clock clock;
 
-    @Autowired
-    public OutboxPartitionManager(JdbcTemplate jdbcTemplate, OutboxPartitionProperties properties) {
-        this(jdbcTemplate, properties, Clock.systemUTC());
-    }
-
-    OutboxPartitionManager(JdbcTemplate jdbcTemplate, OutboxPartitionProperties properties, Clock clock) {
-        this.jdbcTemplate = Objects.requireNonNull(jdbcTemplate, "jdbcTemplate must not be null");
-        this.properties = Objects.requireNonNull(properties, "properties must not be null");
-        this.clock = Objects.requireNonNull(clock, "clock must not be null");
+    public OutboxPartitionManager(JdbcTemplate jdbcTemplate, OutboxPartitionProperties properties, Clock clock) {
+        this.jdbcTemplate = jdbcTemplate;
+        this.properties = properties;
+        this.clock = clock;
     }
 
     @EventListener(ApplicationReadyEvent.class)

@@ -15,6 +15,14 @@ import com.tamada.travel.orchestrator.model.OrderStatus;
 import com.tamada.travel.orchestrator.repository.CompositeOrderRepository;
 import com.tamada.travel.orchestrator.service.BookingOrchestrationService;
 import com.tamada.travel.orchestrator.service.CompositeOrderService;
+import com.tamada.travel.orchestrator.service.error.StepErrorMapper;
+import com.tamada.travel.orchestrator.service.error.UserErrorMessageResolver;
+import com.tamada.travel.orchestrator.service.mapper.OrderMapper;
+import com.tamada.travel.orchestrator.service.orchestration.SagaCompensator;
+import com.tamada.travel.orchestrator.service.orchestration.SagaExecutionLock;
+import com.tamada.travel.orchestrator.service.orchestration.StepExecutor;
+import com.tamada.travel.orchestrator.service.orchestration.StepResponseValidator;
+import com.tamada.travel.orchestrator.service.validation.OrderValidator;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.springframework.http.HttpMethod;
@@ -31,6 +39,7 @@ import org.springframework.transaction.TransactionStatus;
 import org.springframework.transaction.support.SimpleTransactionStatus;
 import org.springframework.transaction.support.TransactionTemplate;
 import org.springframework.web.client.RestClient;
+import tools.jackson.databind.json.JsonMapper;
 
 import java.lang.reflect.Proxy;
 import java.net.URI;
@@ -83,13 +92,48 @@ class SagaIntegrationTest {
             services.put(type, new ExternalServiceMock(baseUrl, server));
         }
 
+        CompositeOrderRepository repository = createRepository();
+        BookingClientRegistry registry = new BookingClientRegistry(clients);
+        TransactionTemplate transactionTemplate = new TransactionTemplate(new NoOpTransactionManager());
+        JsonMapper jsonMapper = JsonMapper.builder().build();
+        StepResponseValidator validator = new StepResponseValidator();
+        UserErrorMessageResolver errorResolver = new UserErrorMessageResolver();
+        StepErrorMapper stepErrorMapper = new StepErrorMapper(errorResolver, jsonMapper);
+        StepExecutor stepExecutor = new StepExecutor(registry, validator, repository, transactionTemplate);
+        SagaCompensator compensator = new SagaCompensator(
+                registry, validator, repository, transactionTemplate,
+                errorResolver, null, stepErrorMapper, null, null, null
+        );
+
         BookingOrchestrationService orchestrationService = new BookingOrchestrationService(
-                createRepository(),
-                new BookingClientRegistry(clients),
-                new TransactionTemplate(new NoOpTransactionManager()));
+                repository,
+                transactionTemplate,
+                stepExecutor,
+                compensator,
+                new SagaExecutionLock(),
+                errorResolver,
+                null,
+                stepErrorMapper,
+                null,
+                null,
+                null,
+                null,
+                Runnable::run
+        );
+        orchestrationService.setPartialCompensationEnabled(false);
+
         orderService = new CompositeOrderService(
-                createRepository(),
-                orchestrationService);
+                repository,
+                orchestrationService,
+                null,
+                new OrderValidator(),
+                new OrderMapper(jsonMapper),
+                null,
+                null,
+                Runnable::run,
+                compensator,
+                null
+        );
         CompositeOrderController controller = new CompositeOrderController(orderService);
         mockMvc = MockMvcBuilders.standaloneSetup(controller)
                 .setControllerAdvice(new GlobalExceptionHandler())

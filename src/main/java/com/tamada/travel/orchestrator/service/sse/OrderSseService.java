@@ -6,6 +6,8 @@ import com.tamada.travel.orchestrator.model.BookingStatus;
 import com.tamada.travel.orchestrator.model.BookingType;
 import com.tamada.travel.orchestrator.model.CompositeOrder;
 import com.tamada.travel.orchestrator.model.OrderStatus;
+import com.tamada.travel.orchestrator.observability.SagaMetrics;
+import io.micrometer.core.instrument.Gauge;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.scheduling.annotation.Scheduled;
@@ -15,79 +17,117 @@ import org.springframework.web.servlet.mvc.method.annotation.SseEmitter;
 import java.io.IOException;
 import java.time.Duration;
 import java.time.Instant;
+import java.util.Deque;
 import java.util.List;
 import java.util.Map;
 import java.util.UUID;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.ConcurrentLinkedDeque;
 import java.util.concurrent.CopyOnWriteArrayList;
+import java.util.concurrent.atomic.AtomicLong;
 
 /**
  * Сервис управления подписками и отправки Server-Sent Events (SSE) клиентам.
- * Передает события статуса заказа, шагов бронирования, детальных ошибок поставщиков и причин компенсации.
- * Поддерживает абстракцию {@link OrderEventBroadcaster} для распределенной рассылки через Redis Pub/Sub
- * и периодическую отправку keep-alive комментариев для предотвращения разрыва прокси-соединений.
+ * Обеспечивает:
+ * - изоляцию событий по заказам;
+ * - немедленное завершение без утечки ресурсов для уже терминальных заказов;
+ * - поддержку переподключения по {@code Last-Event-ID} через ограниченный кольцевой буфер;
+ * - периодические keep-alive heartbeats с удалением оборванных соединений;
+ * - метрику активных SSE-подключений.
  */
 @Service
 @Slf4j
 public class OrderSseService {
 
     private static final long DEFAULT_TIMEOUT_MS = Duration.ofMinutes(10).toMillis();
+    private static final int MAX_EMITTERS_PER_ORDER = 50;
+    private static final int MAX_EVENT_HISTORY_PER_ORDER = 50;
+    private static final int MAX_HISTORY_ORDERS = 1000;
 
     private final Map<UUID, List<SseEmitter>> emitters = new ConcurrentHashMap<>();
+    private final Map<UUID, AtomicLong> eventSequences = new ConcurrentHashMap<>();
+    private final Map<UUID, Deque<SequencedEvent>> eventHistory = new ConcurrentHashMap<>();
     private final OrderEventBroadcaster broadcaster;
 
+    public OrderSseService(OrderEventBroadcaster broadcaster) {
+        this(broadcaster, null);
+    }
+
     @Autowired
-    public OrderSseService(@Autowired(required = false) OrderEventBroadcaster broadcaster) {
-        this.broadcaster = broadcaster != null ? broadcaster : new LocalOrderEventBroadcaster();
-        this.broadcaster.setConsumer(this::deliverToLocalEmitters);
+    public OrderSseService(OrderEventBroadcaster broadcaster, SagaMetrics metrics) {
+        this.broadcaster = broadcaster;
+        if (this.broadcaster != null) {
+            this.broadcaster.setConsumer(this::deliverToLocalEmitters);
+        }
+        if (metrics != null && metrics.getRegistry() != null) {
+            Gauge.builder("orchestrator.sse.connections.active", this, OrderSseService::getActiveConnectionCount)
+                    .description("Current number of active SSE client connections")
+                    .register(metrics.getRegistry());
+        }
     }
 
-    public OrderSseService() {
-        this(new LocalOrderEventBroadcaster());
+    public int getActiveConnectionCount() {
+        return emitters.values().stream().mapToInt(List::size).sum();
     }
 
-    /**
-     * Создает подписку на события заказа для клиента.
-     */
     public SseEmitter subscribe(UUID orderId, CompositeOrder currentOrder) {
+        return subscribe(orderId, currentOrder, null);
+    }
+
+    public SseEmitter subscribe(UUID orderId, CompositeOrder currentOrder, String lastEventId) {
         SseEmitter emitter = new SseEmitter(DEFAULT_TIMEOUT_MS);
 
-        emitters.computeIfAbsent(orderId, k -> new CopyOnWriteArrayList<>()).add(emitter);
+        if (currentOrder != null) {
+            OrderStatus status = currentOrder.getStatus();
+            if (status == OrderStatus.COMPLETED || status == OrderStatus.CANCELLED) {
+                sendEphemeralEvent(emitter, "connected", orderId + ":0", Map.of(
+                        "orderId", orderId,
+                        "message", "Subscribed to order events",
+                        "currentStatus", status.name(),
+                        "timestamp", Instant.now().toString()
+                ));
+                if (!replayMissedEvents(orderId, emitter, lastEventId)) {
+                    if (status == OrderStatus.COMPLETED) {
+                        sendEphemeralEvent(emitter, "order-completed", orderId + ":terminal", Map.of(
+                                "orderId", orderId,
+                                "status", OrderStatus.COMPLETED.name(),
+                                "timestamp", Instant.now().toString()
+                        ));
+                    } else {
+                        sendEphemeralEvent(emitter, "order-cancelled", orderId + ":terminal", Map.of(
+                                "orderId", orderId,
+                                "status", OrderStatus.CANCELLED.name(),
+                                "failureReason", currentOrder.getFailureReason() != null ? currentOrder.getFailureReason() : "",
+                                "userMessage", currentOrder.getUserMessage() != null ? currentOrder.getUserMessage() : "",
+                                "timestamp", Instant.now().toString()
+                        ));
+                    }
+                }
+                emitter.complete();
+                return emitter;
+            }
+        }
 
+        List<SseEmitter> orderEmitters = emitters.computeIfAbsent(orderId, k -> new CopyOnWriteArrayList<>());
+        if (orderEmitters.size() >= MAX_EMITTERS_PER_ORDER) {
+            log.warn("Max SSE subscribers ({}) reached for order {}", MAX_EMITTERS_PER_ORDER, orderId);
+            emitter.completeWithError(new IllegalStateException("Too many active SSE subscribers for order " + orderId));
+            return emitter;
+        }
+
+        orderEmitters.add(emitter);
         emitter.onCompletion(() -> removeEmitter(orderId, emitter));
         emitter.onTimeout(() -> removeEmitter(orderId, emitter));
         emitter.onError(e -> removeEmitter(orderId, emitter));
 
-        // Отправляем начальное событие подключения
-        sendToEmitter(emitter, OrderEvent.of("connected", orderId, Map.of(
+        sendEphemeralEvent(emitter, "connected", orderId + ":0", Map.of(
                 "orderId", orderId,
                 "message", "Subscribed to order events",
                 "currentStatus", currentOrder != null ? currentOrder.getStatus().name() : "UNKNOWN",
                 "timestamp", Instant.now().toString()
-        )));
+        ));
 
-        // Если заказ уже в терминальном состоянии, отправляем текущее состояние и закрываем поток
-        if (currentOrder != null) {
-            OrderStatus status = currentOrder.getStatus();
-            if (status == OrderStatus.COMPLETED) {
-                sendToEmitter(emitter, OrderEvent.of("order-completed", orderId, Map.of(
-                        "orderId", orderId,
-                        "status", OrderStatus.COMPLETED.name(),
-                        "timestamp", Instant.now().toString()
-                )));
-                emitter.complete();
-            } else if (status == OrderStatus.CANCELLED) {
-                sendToEmitter(emitter, OrderEvent.of("order-cancelled", orderId, Map.of(
-                        "orderId", orderId,
-                        "status", OrderStatus.CANCELLED.name(),
-                        "failureReason", currentOrder.getFailureReason() != null ? currentOrder.getFailureReason() : "",
-                        "userMessage", currentOrder.getUserMessage() != null ? currentOrder.getUserMessage() : "",
-                        "timestamp", Instant.now().toString()
-                )));
-                emitter.complete();
-            }
-        }
-
+        replayMissedEvents(orderId, emitter, lastEventId);
         return emitter;
     }
 
@@ -185,37 +225,112 @@ public class OrderSseService {
         if (event == null || event.orderId() == null) {
             return;
         }
-        List<SseEmitter> orderEmitters = emitters.get(event.orderId());
+        UUID orderId = event.orderId();
+        long seq = eventSequences.computeIfAbsent(orderId, k -> new AtomicLong(0)).incrementAndGet();
+        String eventId = orderId + ":" + seq;
+        recordEvent(orderId, new SequencedEvent(seq, eventId, event));
+
+        List<SseEmitter> orderEmitters = emitters.get(orderId);
         if (orderEmitters == null || orderEmitters.isEmpty()) {
             return;
         }
 
         for (SseEmitter emitter : orderEmitters) {
-            sendToEmitter(emitter, event);
+            sendToEmitter(orderId, emitter, eventId, event);
         }
     }
 
     @Scheduled(fixedDelay = 25000)
     public void sendHeartbeats() {
-        for (List<SseEmitter> emitterList : emitters.values()) {
-            for (SseEmitter emitter : emitterList) {
+        for (Map.Entry<UUID, List<SseEmitter>> entry : emitters.entrySet()) {
+            UUID orderId = entry.getKey();
+            for (SseEmitter emitter : entry.getValue()) {
                 try {
                     emitter.send(SseEmitter.event().comment("keep-alive"));
                 } catch (Exception ex) {
-                    // Handled by onError / onTimeout
+                    log.debug("Removing dead SSE emitter during heartbeat for order {}: {}", orderId, ex.getMessage());
+                    removeEmitter(orderId, emitter);
+                    try {
+                        emitter.completeWithError(ex);
+                    } catch (Exception ignored) {
+                    }
                 }
             }
         }
     }
 
-    private void sendToEmitter(SseEmitter emitter, OrderEvent event) {
+    private boolean replayMissedEvents(UUID orderId, SseEmitter emitter, String lastEventId) {
+        if (lastEventId == null || lastEventId.isBlank()) {
+            return false;
+        }
+        long lastSeq = parseSequence(orderId, lastEventId);
+        if (lastSeq < 0) {
+            return false;
+        }
+        Deque<SequencedEvent> history = eventHistory.get(orderId);
+        if (history == null || history.isEmpty()) {
+            return false;
+        }
+        boolean replayed = false;
+        for (SequencedEvent recorded : history) {
+            if (recorded.sequence() > lastSeq) {
+                sendToEmitter(orderId, emitter, recorded.eventId(), recorded.event());
+                replayed = true;
+            }
+        }
+        return replayed;
+    }
+
+    private long parseSequence(UUID orderId, String lastEventId) {
+        String trimmed = lastEventId.trim();
+        String prefix = orderId + ":";
+        if (trimmed.startsWith(prefix)) {
+            trimmed = trimmed.substring(prefix.length());
+        }
+        try {
+            return Long.parseLong(trimmed);
+        } catch (NumberFormatException ex) {
+            return -1L;
+        }
+    }
+
+    private void recordEvent(UUID orderId, SequencedEvent sequencedEvent) {
+        if (eventHistory.size() > MAX_HISTORY_ORDERS && !eventHistory.containsKey(orderId)) {
+            var it = eventHistory.keySet().iterator();
+            if (it.hasNext()) {
+                UUID evictId = it.next();
+                eventHistory.remove(evictId);
+                eventSequences.remove(evictId);
+            }
+        }
+        Deque<SequencedEvent> deque = eventHistory.computeIfAbsent(orderId, k -> new ConcurrentLinkedDeque<>());
+        deque.addLast(sequencedEvent);
+        while (deque.size() > MAX_EVENT_HISTORY_PER_ORDER) {
+            deque.pollFirst();
+        }
+    }
+
+    private void sendEphemeralEvent(SseEmitter emitter, String eventType, String eventId, Object data) {
+        try {
+            emitter.send(SseEmitter.event()
+                    .name(eventType)
+                    .id(eventId)
+                    .data(data));
+        } catch (IOException | IllegalStateException e) {
+            log.debug("Failed to send SSE event {}: {}", eventType, e.getMessage());
+            emitter.completeWithError(e);
+        }
+    }
+
+    private void sendToEmitter(UUID orderId, SseEmitter emitter, String eventId, OrderEvent event) {
         try {
             emitter.send(SseEmitter.event()
                     .name(event.eventType())
-                    .id(UUID.randomUUID().toString())
+                    .id(eventId)
                     .data(event.data()));
         } catch (IOException | IllegalStateException e) {
-            log.debug("Failed to send SSE event to emitter: {}", e.getMessage());
+            log.debug("Failed to send SSE event to emitter for order {}: {}", orderId, e.getMessage());
+            removeEmitter(orderId, emitter);
             emitter.completeWithError(e);
         }
     }
@@ -240,6 +355,9 @@ public class OrderSseService {
                 emitters.remove(orderId, orderEmitters);
             }
         }
+    }
+
+    private record SequencedEvent(long sequence, String eventId, OrderEvent event) {
     }
 
     @JsonInclude(JsonInclude.Include.NON_NULL)

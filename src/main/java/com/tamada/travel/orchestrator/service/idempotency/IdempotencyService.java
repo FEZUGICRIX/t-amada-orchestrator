@@ -3,7 +3,10 @@ package com.tamada.travel.orchestrator.service.idempotency;
 import com.tamada.travel.orchestrator.model.IdempotencyRecord;
 import com.tamada.travel.orchestrator.model.IdempotencyStatus;
 import com.tamada.travel.orchestrator.repository.IdempotencyRepository;
+import jakarta.persistence.OptimisticLockException;
 import lombok.extern.slf4j.Slf4j;
+import org.springframework.dao.DataIntegrityViolationException;
+import org.springframework.orm.ObjectOptimisticLockingFailureException;
 import org.springframework.scheduling.annotation.Scheduled;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Isolation;
@@ -21,7 +24,7 @@ public class IdempotencyService {
     private final IdempotencyRepository repository;
 
     public IdempotencyService(IdempotencyRepository repository) {
-        this.repository = Objects.requireNonNull(repository, "repository must not be null");
+        this.repository = repository;
     }
 
     @Transactional(isolation = Isolation.READ_COMMITTED)
@@ -39,11 +42,12 @@ public class IdempotencyService {
             IdempotencyRecord existing = existingOpt.get();
 
             if (existing.getStatus() == IdempotencyStatus.COMPLETED) {
-                if (Objects.equals(existing.getRequestHash(), payloadHash)) {
+                if (Objects.equals(existing.getRequestPath(), requestPath)
+                        && Objects.equals(existing.getRequestHash(), payloadHash)) {
                     log.info("Idempotency replay detected for key={} path={}", key, requestPath);
                     return IdempotencyAcquisition.replay(existing);
                 } else {
-                    log.warn("Idempotency payload mismatch for key={} path={}", key, requestPath);
+                    log.warn("Idempotency payload/path mismatch for key={} path={}", key, requestPath);
                     return IdempotencyAcquisition.payloadMismatch(existing);
                 }
             }
@@ -56,15 +60,20 @@ public class IdempotencyService {
                 log.info("Idempotency lock expired for key={}, taking over lock", key);
             }
 
-            // Retry for failed or expired lock
-            existing.setRequestPath(requestPath);
-            existing.setRequestHash(payloadHash);
-            existing.setStatus(IdempotencyStatus.IN_PROGRESS);
-            existing.setLockedUntil(lockedUntil);
-            existing.setResponseBody(null);
-            existing.setResponseStatus(null);
-            IdempotencyRecord updated = repository.save(existing);
-            return IdempotencyAcquisition.proceed(updated);
+            // Takeover expired/failed lock guarded by @Version optimistic lock
+            try {
+                existing.setRequestPath(requestPath);
+                existing.setRequestHash(payloadHash);
+                existing.setStatus(IdempotencyStatus.IN_PROGRESS);
+                existing.setLockedUntil(lockedUntil);
+                existing.setResponseBody(null);
+                existing.setResponseStatus(null);
+                IdempotencyRecord updated = repository.save(existing);
+                return IdempotencyAcquisition.proceed(updated);
+            } catch (ObjectOptimisticLockingFailureException | OptimisticLockException ex) {
+                log.warn("Concurrent idempotency takeover race for key={}", key);
+                return IdempotencyAcquisition.conflict(existing);
+            }
         }
 
         try {
@@ -77,11 +86,12 @@ public class IdempotencyService {
             );
             IdempotencyRecord saved = repository.save(newRecord);
             return IdempotencyAcquisition.proceed(saved);
-        } catch (org.springframework.dao.DataIntegrityViolationException ex) {
+        } catch (DataIntegrityViolationException ex) {
             log.warn("Concurrent idempotency insert race for key={}, falling back to in-progress conflict or replay", key);
             return repository.findByKey(key)
                     .map(rec -> rec.getStatus() == IdempotencyStatus.COMPLETED
-                            ? (Objects.equals(rec.getRequestHash(), payloadHash)
+                            ? (Objects.equals(rec.getRequestPath(), requestPath)
+                                    && Objects.equals(rec.getRequestHash(), payloadHash)
                                     ? IdempotencyAcquisition.replay(rec)
                                     : IdempotencyAcquisition.payloadMismatch(rec))
                             : IdempotencyAcquisition.conflict(rec))

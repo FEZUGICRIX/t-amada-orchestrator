@@ -1,7 +1,5 @@
 package com.tamada.travel.orchestrator.service.mapper;
 
-import com.fasterxml.jackson.core.JsonProcessingException;
-import com.fasterxml.jackson.databind.ObjectMapper;
 import com.tamada.travel.orchestrator.dto.BookingStepResponse;
 import com.tamada.travel.orchestrator.dto.CustomerContactResponse;
 import com.tamada.travel.orchestrator.dto.HotelRoomResponse;
@@ -15,8 +13,10 @@ import com.tamada.travel.orchestrator.model.CompositeOrder;
 import com.tamada.travel.orchestrator.model.CustomerContact;
 import com.tamada.travel.orchestrator.model.OrderOperationHistory;
 import com.tamada.travel.orchestrator.model.Passenger;
-import org.springframework.beans.factory.annotation.Autowired;
+import org.hibernate.Hibernate;
 import org.springframework.stereotype.Component;
+import tools.jackson.core.JacksonException;
+import tools.jackson.databind.json.JsonMapper;
 
 import java.util.List;
 
@@ -26,15 +26,10 @@ import java.util.List;
 @Component
 public class OrderMapper {
 
-    private final ObjectMapper objectMapper;
+    private final JsonMapper jsonMapper;
 
-    @Autowired
-    public OrderMapper(ObjectMapper objectMapper) {
-        this.objectMapper = objectMapper != null ? objectMapper : new ObjectMapper();
-    }
-
-    public OrderMapper() {
-        this(new ObjectMapper());
+    public OrderMapper(JsonMapper jsonMapper) {
+        this.jsonMapper = jsonMapper;
     }
 
     public OrderResponse toResponse(CompositeOrder order) {
@@ -42,39 +37,21 @@ public class OrderMapper {
             return null;
         }
 
-        List<BookingStepResponse> steps;
-        try {
-            steps = order.getBookingSteps() != null
-                    ? order.getBookingSteps().stream().map(this::toBookingStepResponse).toList()
-                    : List.of();
-        } catch (Exception e) {
-            steps = List.of();
-        }
+        List<BookingStepResponse> steps = (order.getBookingSteps() != null && Hibernate.isInitialized(order.getBookingSteps()))
+                ? order.getBookingSteps().stream().map(this::toBookingStepResponse).toList()
+                : List.of();
 
-        List<PassengerResponse> passengers;
-        try {
-            passengers = order.getPassengers() != null
-                    ? order.getPassengers().stream().map(this::toPassengerResponse).toList()
-                    : List.of();
-        } catch (Exception e) {
-            passengers = List.of();
-        }
+        List<PassengerResponse> passengers = (order.getPassengers() != null && Hibernate.isInitialized(order.getPassengers()))
+                ? order.getPassengers().stream().map(this::toPassengerResponse).toList()
+                : List.of();
 
-        CustomerContactResponse contactResponse;
-        try {
-            contactResponse = toCustomerContactResponse(order.getCustomerContact());
-        } catch (Exception e) {
-            contactResponse = null;
-        }
+        CustomerContactResponse contactResponse = (order.getCustomerContact() != null && Hibernate.isInitialized(order.getCustomerContact()))
+                ? toCustomerContactResponse(order.getCustomerContact())
+                : null;
 
-        List<OrderOperationHistoryResponse> historyResponses;
-        try {
-            historyResponses = order.getOperationHistory() != null
-                    ? order.getOperationHistory().stream().map(this::toOperationHistoryResponse).toList()
-                    : List.of();
-        } catch (Exception e) {
-            historyResponses = List.of();
-        }
+        List<OrderOperationHistoryResponse> historyResponses = (order.getOperationHistory() != null && Hibernate.isInitialized(order.getOperationHistory()))
+                ? order.getOperationHistory().stream().map(this::toOperationHistoryResponse).toList()
+                : List.of();
 
         return new OrderResponse(
                 order.getId(),
@@ -101,26 +78,23 @@ public class OrderMapper {
         Integer roomsCount = null;
         List<HotelRoomResponse> roomResponses = null;
 
-        if (step.getType() == BookingType.HOTEL) {
-            try {
-                if (step.getRooms() != null && !step.getRooms().isEmpty()) {
-                    roomsCount = step.getRooms().size();
-                    roomResponses = step.getRooms().stream()
-                            .map(r -> new HotelRoomResponse(
-                                    r.getId(),
-                                    r.getVariantId(),
-                                    r.getCategory(),
-                                    r.getTariff(),
-                                    r.getMealType(),
-                                    r.getPrice(),
-                                    r.getCancellationPolicy(),
-                                    r.getStayConditions()
-                            ))
-                            .toList();
-                }
-            } catch (Exception e) {
-                // Ignore uninitialized lazy rooms when detached
-            }
+        if (step.getType() == BookingType.HOTEL
+                && step.getRooms() != null
+                && Hibernate.isInitialized(step.getRooms())
+                && !step.getRooms().isEmpty()) {
+            roomsCount = step.getRooms().size();
+            roomResponses = step.getRooms().stream()
+                    .map(r -> new HotelRoomResponse(
+                            r.getId(),
+                            r.getVariantId(),
+                            r.getCategory(),
+                            r.getTariff(),
+                            r.getMealType(),
+                            r.getPrice(),
+                            r.getCancellationPolicy(),
+                            r.getStayConditions()
+                    ))
+                    .toList();
         }
 
         StepErrorDetailsResponse errorDetails = parseErrorDetails(step.getErrorDetails());
@@ -197,8 +171,8 @@ public class OrderMapper {
             return null;
         }
         try {
-            return objectMapper.readValue(json, StepErrorDetailsResponse.class);
-        } catch (JsonProcessingException e) {
+            return jsonMapper.readValue(json, StepErrorDetailsResponse.class);
+        } catch (JacksonException e) {
             return null;
         }
     }

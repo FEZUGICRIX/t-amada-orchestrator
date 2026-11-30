@@ -2,6 +2,8 @@ package com.tamada.travel.orchestrator.repository;
 
 import com.tamada.travel.orchestrator.model.CompositeOrder;
 import com.tamada.travel.orchestrator.model.OrderStatus;
+import org.springframework.data.domain.Page;
+import org.springframework.data.domain.Pageable;
 import org.springframework.data.jpa.repository.EntityGraph;
 import org.springframework.data.jpa.repository.JpaRepository;
 
@@ -14,9 +16,11 @@ public interface CompositeOrderRepository
         extends JpaRepository<CompositeOrder, UUID> {
 
     @Override
-    @EntityGraph(attributePaths = {"bookingSteps", "passengers", "customerContact"})
+    @EntityGraph(attributePaths = {"bookingSteps", "customerContact"})
     Optional<CompositeOrder> findById(UUID id);
 
+    Page<CompositeOrder> findByStatus(OrderStatus status, Pageable pageable);
+
     @EntityGraph(attributePaths = "bookingSteps")
     List<CompositeOrder> findByStatusAndUpdatedAtBeforeOrderByUpdatedAtAsc(
             OrderStatus status,
@@ -27,7 +31,7 @@ public interface CompositeOrderRepository
     List<CompositeOrder> findByStatusAndUpdatedAtBeforeOrderByUpdatedAtAsc(
             OrderStatus status,
             Instant cutoff,
-            org.springframework.data.domain.Pageable pageable
+            Pageable pageable
     );
 
     @EntityGraph(attributePaths = "bookingSteps")
@@ -40,6 +44,6 @@ public interface CompositeOrderRepository
     List<CompositeOrder> findByStatusInAndUpdatedAtBeforeOrderByUpdatedAtAsc(
             List<OrderStatus> statuses,
             Instant cutoff,
-            org.springframework.data.domain.Pageable pageable
+            Pageable pageable
     );
 }

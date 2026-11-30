@@ -19,7 +19,7 @@ class OrderSseServiceTest {
 
     @BeforeEach
     void setUp() {
-        sseService = new OrderSseService();
+        sseService = new OrderSseService(new LocalOrderEventBroadcaster());
     }
 
     @Test
@@ -97,5 +97,27 @@ class OrderSseServiceTest {
 
         SseEmitter emitter = sseService.subscribe(orderId, completedOrder);
         assertNotNull(emitter);
+        assertEquals(0, sseService.getActiveConnectionCount(),
+                "Terminal order subscriptions must not be retained in active emitter map");
+    }
+
+    @Test
+    void shouldReplayMissedEventsWhenLastEventIdProvidedAndTrackActiveConnections() {
+        UUID orderId = UUID.randomUUID();
+        CompositeOrder order = CompositeOrder.create();
+
+        SseEmitter initial = sseService.subscribe(orderId, order);
+        assertEquals(1, sseService.getActiveConnectionCount());
+
+        sseService.publishOrderStatus(orderId, OrderStatus.PROCESSING);
+        sseService.publishStepStatus(orderId, UUID.randomUUID(), BookingType.FLIGHT, BookingStatus.CONFIRMED, "ext-1");
+
+        // Reconnect after event #1 -> receives only event #2
+        SseEmitter reconnected = sseService.subscribe(orderId, order, orderId + ":1");
+        assertNotNull(reconnected);
+        assertEquals(2, sseService.getActiveConnectionCount());
+
+        sseService.publishOrderCompleted(orderId);
+        assertEquals(0, sseService.getActiveConnectionCount());
     }
 }

@@ -441,4 +441,19 @@ class CompositeOrderTest {
                 () -> order.replaceBookingStep(stepId, UUID.randomUUID(), new BigDecimal("6000.00"), null)
         );
     }
+
+    @Test
+    void shouldRejectReplaceBookingStepWhenOrderProcessing() {
+        CompositeOrder order = CompositeOrder.create();
+        BookingStep hotel = order.addBookingStep(BookingType.HOTEL, UUID.randomUUID(), new BigDecimal("5000.00"));
+        UUID stepId = UUID.randomUUID();
+        org.springframework.test.util.ReflectionTestUtils.setField(hotel, "id", stepId);
+
+        order.startProcessing();
+
+        assertThrows(
+                InvalidStateTransitionException.class,
+                () -> order.replaceBookingStep(stepId, UUID.randomUUID(), new BigDecimal("6000.00"), null)
+        );
+    }
 }

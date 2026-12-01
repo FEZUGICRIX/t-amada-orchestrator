@@ -56,19 +56,23 @@ class StepExecutorTest {
     void shouldForwardSelectedHotelRoomVariantDetailsInBookingRequest() {
         UUID orderId = UUID.randomUUID();
         UUID hotelResourceId = UUID.randomUUID();
+        UUID catalogRoomId = UUID.randomUUID();
         UUID stepId = UUID.randomUUID();
         UUID externalBookingId = UUID.randomUUID();
 
         CompositeOrder order = CompositeOrder.create();
         ReflectionTestUtils.setField(order, "id", orderId);
-        BookingStep hotelStep = order.addBookingStep(BookingType.HOTEL, hotelResourceId, new BigDecimal("14500.00"));
+        BookingStep hotelStep = order.addBookingStep(BookingType.HOTEL, hotelResourceId, new BigDecimal("29000.00"));
         ReflectionTestUtils.setField(hotelStep, "id", stepId);
+        hotelStep.setStayDates("2026-12-10", "2026-12-15");
         hotelStep.addRoom(
+                catalogRoomId,
                 "var-deluxe-hb-flex",
                 "Deluxe",
                 "Полупансион гибкий",
                 "HB",
                 new BigDecimal("14500.00"),
+                2,
                 "Бесплатная отмена за 48 часов до заезда",
                 "Заезд с 14:00, выезд до 12:00"
         );
@@ -89,16 +93,20 @@ class StepExecutorTest {
         BookingRequest sentRequest = requestCaptor.getValue();
         assertEquals(hotelResourceId, sentRequest.resourceId());
         assertEquals(stepId, sentRequest.bookingReference());
-        assertEquals(new BigDecimal("14500.00"), sentRequest.price());
+        assertEquals(new BigDecimal("29000.00"), sentRequest.price());
+        assertEquals("2026-12-10", sentRequest.checkIn());
+        assertEquals("2026-12-15", sentRequest.checkOut());
         assertNotNull(sentRequest.rooms());
         assertEquals(1, sentRequest.rooms().size());
 
         BookingRequest.RoomDetail room = sentRequest.rooms().get(0);
+        assertEquals(catalogRoomId, room.roomId());
         assertEquals("var-deluxe-hb-flex", room.variantId());
         assertEquals("Deluxe", room.category());
         assertEquals("Полупансион гибкий", room.tariff());
         assertEquals("HB", room.mealType());
         assertEquals(new BigDecimal("14500.00"), room.price());
+        assertEquals(2, room.quantity());
         assertEquals("Бесплатная отмена за 48 часов до заезда", room.cancellationPolicy());
         assertEquals("Заезд с 14:00, выезд до 12:00", room.stayConditions());
     }

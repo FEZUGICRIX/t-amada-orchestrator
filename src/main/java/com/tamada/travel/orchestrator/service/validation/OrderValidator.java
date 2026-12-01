@@ -9,15 +9,20 @@ import com.tamada.travel.orchestrator.model.PassengerType;
 import org.springframework.stereotype.Component;
 
 import java.math.BigDecimal;
+import java.time.LocalDate;
+import java.time.format.DateTimeFormatter;
+import java.time.format.DateTimeParseException;
 import java.util.List;
-import java.util.Objects;
 import java.util.UUID;
+import java.util.regex.Pattern;
 
 /**
  * Валидатор входных параметров составного заказа и его шагов бронирования.
  */
 @Component
 public class OrderValidator {
+
+    private static final Pattern ISO_DATE_PATTERN = Pattern.compile("^\\d{4}-\\d{2}-\\d{2}$");
 
     public void validateBookings(List<CreateBookingStepRequest> bookings) {
         if (bookings == null || bookings.isEmpty()) {
@@ -107,43 +112,111 @@ public class OrderValidator {
             if (booking.roomsCount() != null) {
                 throw new InvalidBookingDataException("Rooms count can only be specified for HOTEL bookings");
             }
+            if (hasText(booking.checkIn()) || hasText(booking.checkOut())) {
+                throw new InvalidBookingDataException("Check-in and check-out dates can only be specified for HOTEL bookings");
+            }
         } else {
             validateHotelBooking(booking);
         }
     }
 
-    public void validateHotelReplacement(UUID resourceId, BigDecimal price, Integer roomsCount, List<HotelRoomRequest> rooms) {
+    public void validateHotelReplacement(
+            UUID resourceId,
+            BigDecimal price,
+            Integer roomsCount,
+            String checkIn,
+            String checkOut,
+            List<HotelRoomRequest> rooms
+    ) {
         if (resourceId == null) {
             throw new InvalidBookingDataException("Resource id must not be null");
         }
         if (price != null && price.compareTo(BigDecimal.ZERO) < 0) {
             throw new InvalidBookingDataException("Step price must not be negative");
         }
-        CreateBookingStepRequest dummyHotel = new CreateBookingStepRequest(BookingType.HOTEL, resourceId, price, roomsCount, rooms);
+        CreateBookingStepRequest dummyHotel = new CreateBookingStepRequest(
+                BookingType.HOTEL,
+                resourceId,
+                price,
+                roomsCount,
+                checkIn,
+                checkOut,
+                rooms
+        );
         validateHotelBooking(dummyHotel);
     }
 
     private void validateHotelBooking(CreateBookingStepRequest booking) {
-        if (booking.rooms() != null && !booking.rooms().isEmpty()) {
-            if (booking.roomsCount() != null && !booking.roomsCount().equals(booking.rooms().size())) {
+        validateHotelStayDates(booking.checkIn(), booking.checkOut());
+
+        if (booking.rooms() == null || booking.rooms().isEmpty()) {
+            throw new InvalidBookingDataException("Rooms must not be empty for HOTEL bookings");
+        }
+
+        for (HotelRoomRequest room : booking.rooms()) {
+            if (room == null) {
+                throw new InvalidBookingDataException("Room must not be null");
+            }
+            if (!room.isRoomIdentifierPresent()) {
+                throw new InvalidBookingDataException("Room category, roomId, or variantId must be provided");
+            }
+            if (room.quantity() != null && room.quantity() < 1) {
+                throw new InvalidBookingDataException("Room quantity must be positive");
+            }
+        }
+
+        int totalRoomsCount = booking.rooms().stream()
+                .mapToInt(HotelRoomRequest::effectiveQuantity)
+                .sum();
+
+        if (booking.roomsCount() != null && !booking.roomsCount().equals(totalRoomsCount)) {
+            throw new InvalidBookingDataException(
+                    "Rooms count (" + booking.roomsCount() + ") does not match total requested rooms quantity (" + totalRoomsCount + ")"
+            );
+        }
+
+        BigDecimal roomsTotal = booking.rooms().stream()
+                .filter(room -> room.price() != null)
+                .map(room -> room.price().multiply(BigDecimal.valueOf(room.effectiveQuantity())))
+                .reduce(BigDecimal.ZERO, BigDecimal::add);
+
+        if (booking.price() != null && booking.price().compareTo(BigDecimal.ZERO) > 0) {
+            if (booking.price().compareTo(roomsTotal) != 0) {
                 throw new InvalidBookingDataException(
-                        "Rooms count (" + booking.roomsCount() + ") does not match provided rooms size (" + booking.rooms().size() + ")"
+                        "Step price (" + booking.price() + ") does not match total room price (" + roomsTotal + ")"
                 );
             }
-            BigDecimal roomsTotal = booking.rooms().stream()
-                    .map(HotelRoomRequest::price)
-                    .filter(Objects::nonNull)
-                    .reduce(BigDecimal.ZERO, BigDecimal::add);
-
-            if (booking.price() != null && booking.price().compareTo(BigDecimal.ZERO) > 0) {
-                if (booking.price().compareTo(roomsTotal) != 0) {
-                    throw new InvalidBookingDataException(
-                            "Step price (" + booking.price() + ") does not match total room price (" + roomsTotal + ")"
-                    );
-                }
-            }
-        } else if (booking.roomsCount() != null && booking.roomsCount() > 0) {
-            throw new InvalidBookingDataException("Rooms parameters must be provided when roomsCount is specified");
         }
+    }
+
+    private void validateHotelStayDates(String checkIn, String checkOut) {
+        if (!hasText(checkIn)) {
+            throw new InvalidBookingDataException("checkIn is required for HOTEL bookings");
+        }
+        if (!hasText(checkOut)) {
+            throw new InvalidBookingDataException("checkOut is required for HOTEL bookings");
+        }
+
+        LocalDate checkInDate = parseIsoDate(checkIn.trim(), "checkIn");
+        LocalDate checkOutDate = parseIsoDate(checkOut.trim(), "checkOut");
+
+        if (!checkOutDate.isAfter(checkInDate)) {
+            throw new InvalidBookingDataException("checkOut must be after checkIn");
+        }
+    }
+
+    private LocalDate parseIsoDate(String value, String fieldName) {
+        if (!ISO_DATE_PATTERN.matcher(value).matches()) {
+            throw new InvalidBookingDataException(fieldName + " must be in YYYY-MM-DD format");
+        }
+        try {
+            return LocalDate.parse(value, DateTimeFormatter.ISO_LOCAL_DATE);
+        } catch (DateTimeParseException ex) {
+            throw new InvalidBookingDataException(fieldName + " must be a valid YYYY-MM-DD date");
+        }
+    }
+
+    private static boolean hasText(String value) {
+        return value != null && !value.isBlank();
     }
 }

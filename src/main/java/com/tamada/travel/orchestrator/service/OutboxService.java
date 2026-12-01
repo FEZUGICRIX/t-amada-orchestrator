@@ -254,19 +254,25 @@ public class OutboxService {
         var selectedOptions = steps.stream()
                 .map(step -> {
                     Integer roomsCount = null;
+                    String checkIn = null;
+                    String checkOut = null;
                     List<OrderCreatedOutboxPayload.HotelRoomPayload> roomPayloads = null;
                     if (step.getType() == com.tamada.travel.orchestrator.model.BookingType.HOTEL) {
+                        checkIn = step.getCheckIn();
+                        checkOut = step.getCheckOut();
                         try {
                             if (step.getRooms() != null && !step.getRooms().isEmpty()) {
-                                roomsCount = step.getRooms().size();
+                                roomsCount = step.getRoomsCount();
                                 roomPayloads = step.getRooms().stream()
                                         .map(r -> new OrderCreatedOutboxPayload.HotelRoomPayload(
                                                 r.getId(),
+                                                r.getRoomId(),
                                                 r.getVariantId(),
                                                 r.getCategory(),
                                                 r.getTariff(),
                                                 r.getMealType(),
                                                 r.getPrice(),
+                                                r.getQuantity(),
                                                 r.getCancellationPolicy(),
                                                 r.getStayConditions()))
                                         .toList();
@@ -282,6 +288,8 @@ public class OutboxService {
                             step.getStatus(),
                             step.getPrice(),
                             roomsCount,
+                            checkIn,
+                            checkOut,
                             roomPayloads);
                 })
                 .toList();

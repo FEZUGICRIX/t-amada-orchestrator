@@ -55,6 +55,12 @@ public class BookingStep {
     @Column(name = "price", nullable = false, precision = 12, scale = 2)
     private BigDecimal price = BigDecimal.ZERO.setScale(2, RoundingMode.HALF_UP);
 
+    @Column(name = "check_in", length = 30)
+    private String checkIn;
+
+    @Column(name = "check_out", length = 30)
+    private String checkOut;
+
     @OneToMany(mappedBy = "bookingStep", cascade = CascadeType.ALL, orphanRemoval = true)
     @OrderBy("createdAt ASC, id ASC")
     private List<HotelRoom> rooms = new ArrayList<>();
@@ -110,8 +116,18 @@ public class BookingStep {
         this.updatedAt = Instant.now();
     }
 
+    public void setStayDates(String checkIn, String checkOut) {
+        String normalizedIn = normalizeOptional(checkIn);
+        String normalizedOut = normalizeOptional(checkOut);
+        if ((normalizedIn != null || normalizedOut != null) && this.type != BookingType.HOTEL) {
+            throw new InvalidBookingDataException("Stay dates can only be set for HOTEL booking step");
+        }
+        this.checkIn = normalizedIn;
+        this.checkOut = normalizedOut;
+    }
+
     public void addRoom(String category, String tariff, BigDecimal roomPrice, String stayConditions) {
-        addRoom(null, category, tariff, null, roomPrice, null, stayConditions);
+        addRoom(null, null, category, tariff, null, roomPrice, 1, null, stayConditions);
     }
 
     public void addRoom(
@@ -123,16 +139,32 @@ public class BookingStep {
             String cancellationPolicy,
             String stayConditions
     ) {
+        addRoom(null, variantId, category, tariff, mealType, roomPrice, 1, cancellationPolicy, stayConditions);
+    }
+
+    public void addRoom(
+            UUID roomId,
+            String variantId,
+            String category,
+            String tariff,
+            String mealType,
+            BigDecimal roomPrice,
+            Integer quantity,
+            String cancellationPolicy,
+            String stayConditions
+    ) {
         if (this.type != BookingType.HOTEL) {
             throw new InvalidBookingDataException("Rooms can only be added to HOTEL booking step");
         }
         HotelRoom room = new HotelRoom(
                 this,
+                roomId,
                 variantId,
                 category,
                 tariff,
                 mealType,
                 roomPrice,
+                quantity,
                 cancellationPolicy,
                 stayConditions
         );
@@ -142,15 +174,21 @@ public class BookingStep {
     public void recalculatePriceFromRooms() {
         if (rooms != null && !rooms.isEmpty()) {
             this.price = rooms.stream()
-                    .map(HotelRoom::getPrice)
-                    .filter(Objects::nonNull)
+                    .filter(room -> room.getPrice() != null)
+                    .map(room -> room.getPrice().multiply(
+                            BigDecimal.valueOf(room.getQuantity() != null ? room.getQuantity() : 1)))
                     .reduce(BigDecimal.ZERO, BigDecimal::add)
                     .setScale(2, RoundingMode.HALF_UP);
         }
     }
 
     public int getRoomsCount() {
-        return rooms != null ? rooms.size() : 0;
+        if (rooms == null || rooms.isEmpty()) {
+            return 0;
+        }
+        return rooms.stream()
+                .mapToInt(room -> room.getQuantity() != null ? room.getQuantity() : 1)
+                .sum();
     }
 
     public void startProcessing() {
@@ -260,6 +298,10 @@ public class BookingStep {
     }
 
     public void replace(UUID newResourceId, BigDecimal newPrice) {
+        replace(newResourceId, newPrice, null, null);
+    }
+
+    public void replace(UUID newResourceId, BigDecimal newPrice, String checkIn, String checkOut) {
         if (status == BookingStatus.CONFIRMED
                 || status == BookingStatus.PROCESSING
                 || status == BookingStatus.CANCELLING) {
@@ -284,5 +326,10 @@ public class BookingStep {
         this.errorDetails = null;
         this.cancellationReason = null;
         this.rooms.clear();
+        setStayDates(checkIn, checkOut);
+    }
+
+    private static String normalizeOptional(String value) {
+        return value != null && !value.isBlank() ? value.trim() : null;
     }
 }

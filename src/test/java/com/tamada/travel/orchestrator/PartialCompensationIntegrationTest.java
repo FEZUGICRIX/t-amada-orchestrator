@@ -193,22 +193,38 @@ class PartialCompensationIntegrationTest {
         // 5. Пользователь выбирает альтернативный отель через API замены:
         // POST /api/v1/orders/{id}/hotel/replace
         UUID alternativeHotelId = UUID.randomUUID();
+        UUID alternativeRoomId = UUID.randomUUID();
         mockMvc.perform(
                 post("/api/v1/orders/{id}/hotel/replace", orderId)
                         .contentType(MediaType.APPLICATION_JSON)
                         .content("""
                                 {
                                   "resourceId": "%s",
-                                  "price": 9500.00
+                                  "price": 9500.00,
+                                  "checkIn": "2026-12-10",
+                                  "checkOut": "2026-12-15",
+                                  "rooms": [
+                                    {
+                                      "roomId": "%s",
+                                      "category": "Стандарт",
+                                      "tariff": "Базовый",
+                                      "price": 9500.00,
+                                      "quantity": 1
+                                    }
+                                  ]
                                 }
-                                """.formatted(alternativeHotelId)))
+                                """.formatted(alternativeHotelId, alternativeRoomId)))
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.status").value("FAILED"))
                 .andExpect(jsonPath("$.bookingSteps[1].resourceId").value(alternativeHotelId.toString()))
+                .andExpect(jsonPath("$.bookingSteps[1].checkIn").value("2026-12-10"))
+                .andExpect(jsonPath("$.bookingSteps[1].checkOut").value("2026-12-15"))
                 .andExpect(jsonPath("$.bookingSteps[1].status").value("PENDING"));
 
         assertEquals(BookingStatus.PENDING, hotel.getStatus());
         assertEquals(alternativeHotelId, hotel.getResourceId());
+        assertEquals("2026-12-10", hotel.getCheckIn());
+        assertEquals("2026-12-15", hotel.getCheckOut());
         assertEquals(new BigDecimal("9500.00"), hotel.getPrice());
 
         // 6. Мокаем успешное бронирование альтернативного отеля и трансфера
@@ -272,17 +288,31 @@ class PartialCompensationIntegrationTest {
         expectCancelSuccess(hotel, oldHotelExternalId);
 
         UUID alternativeHotelId = UUID.randomUUID();
+        UUID alternativeRoomId = UUID.randomUUID();
         mockMvc.perform(
                 put("/api/v1/orders/{id}/hotel", orderId)
                         .contentType(MediaType.APPLICATION_JSON)
                         .content("""
                                 {
                                   "resourceId": "%s",
-                                  "price": 14000.00
+                                  "price": 14000.00,
+                                  "checkIn": "2026-12-12",
+                                  "checkOut": "2026-12-18",
+                                  "rooms": [
+                                    {
+                                      "roomId": "%s",
+                                      "category": "Люкс",
+                                      "tariff": "С завтраком",
+                                      "price": 14000.00,
+                                      "quantity": 1
+                                    }
+                                  ]
                                 }
-                                """.formatted(alternativeHotelId)))
+                                """.formatted(alternativeHotelId, alternativeRoomId)))
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.bookingSteps[1].resourceId").value(alternativeHotelId.toString()))
+                .andExpect(jsonPath("$.bookingSteps[1].checkIn").value("2026-12-12"))
+                .andExpect(jsonPath("$.bookingSteps[1].checkOut").value("2026-12-18"))
                 .andExpect(jsonPath("$.bookingSteps[1].status").value("PENDING"))
                 .andExpect(jsonPath("$.bookingSteps[0].status").value("CONFIRMED"));
 

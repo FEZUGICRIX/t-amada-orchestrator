@@ -388,6 +388,17 @@ public class CompositeOrder {
             BigDecimal newPrice,
             List<HotelRoomRequest> rooms
     ) {
+        return replaceBookingStep(stepId, newResourceId, newPrice, null, null, rooms);
+    }
+
+    public BookingStep replaceBookingStep(
+            UUID stepId,
+            UUID newResourceId,
+            BigDecimal newPrice,
+            String checkIn,
+            String checkOut,
+            List<HotelRoomRequest> rooms
+    ) {
         if (status == OrderStatus.PROCESSING
                 || status == OrderStatus.CANCELLED
                 || status == OrderStatus.CANCELLING) {
@@ -399,15 +410,17 @@ public class CompositeOrder {
                 .orElseThrow(() -> new InvalidStateTransitionException(
                         "Booking step not found: " + stepId));
 
-        step.replace(newResourceId, newPrice);
+        step.replace(newResourceId, newPrice, checkIn, checkOut);
         if (step.getType() == BookingType.HOTEL && rooms != null && !rooms.isEmpty()) {
             for (var roomReq : rooms) {
                 step.addRoom(
+                        roomReq.roomId(),
                         roomReq.variantId(),
-                        roomReq.category(),
-                        roomReq.tariff(),
+                        roomReq.effectiveCategory(),
+                        roomReq.effectiveTariff(),
                         roomReq.mealType(),
                         roomReq.price(),
+                        roomReq.effectiveQuantity(),
                         roomReq.cancellationPolicy(),
                         roomReq.stayConditions()
                 );

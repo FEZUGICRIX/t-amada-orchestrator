@@ -31,6 +31,9 @@ public class HotelRoom {
     @JoinColumn(name = "booking_step_id", nullable = false)
     private BookingStep bookingStep;
 
+    @Column(name = "room_id")
+    private UUID roomId;
+
     @Column(name = "variant_id", length = 255)
     private String variantId;
 
@@ -45,6 +48,9 @@ public class HotelRoom {
 
     @Column(nullable = false, precision = 12, scale = 2)
     private BigDecimal price = BigDecimal.ZERO.setScale(2, RoundingMode.HALF_UP);
+
+    @Column(nullable = false)
+    private Integer quantity = 1;
 
     @Column(name = "cancellation_policy", columnDefinition = "TEXT")
     private String cancellationPolicy;
@@ -67,7 +73,7 @@ public class HotelRoom {
             BigDecimal price,
             String stayConditions
     ) {
-        this(bookingStep, null, category, tariff, null, price, null, stayConditions);
+        this(bookingStep, null, null, category, tariff, null, price, 1, null, stayConditions);
     }
 
     public HotelRoom(
@@ -80,6 +86,21 @@ public class HotelRoom {
             String cancellationPolicy,
             String stayConditions
     ) {
+        this(bookingStep, null, variantId, category, tariff, mealType, price, 1, cancellationPolicy, stayConditions);
+    }
+
+    public HotelRoom(
+            BookingStep bookingStep,
+            UUID roomId,
+            String variantId,
+            String category,
+            String tariff,
+            String mealType,
+            BigDecimal price,
+            Integer quantity,
+            String cancellationPolicy,
+            String stayConditions
+    ) {
         if (category == null || category.isBlank()) {
             throw new InvalidBookingDataException("Room category must not be empty");
         }
@@ -89,8 +110,12 @@ public class HotelRoom {
         if (price != null && price.compareTo(BigDecimal.ZERO) < 0) {
             throw new InvalidBookingDataException("Room price must not be negative");
         }
+        if (quantity != null && quantity < 1) {
+            throw new InvalidBookingDataException("Room quantity must be positive");
+        }
 
         this.bookingStep = bookingStep;
+        this.roomId = roomId;
         this.variantId = normalizeOptional(variantId);
         this.category = category.trim();
         this.tariff = tariff.trim();
@@ -98,6 +123,7 @@ public class HotelRoom {
         this.price = price != null
                 ? price.setScale(2, RoundingMode.HALF_UP)
                 : BigDecimal.ZERO.setScale(2, RoundingMode.HALF_UP);
+        this.quantity = quantity != null ? quantity : 1;
         this.cancellationPolicy = normalizeOptional(cancellationPolicy);
         this.stayConditions = stayConditions != null ? stayConditions.trim() : null;
     }

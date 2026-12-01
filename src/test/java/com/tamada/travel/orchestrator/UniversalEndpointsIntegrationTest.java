@@ -162,21 +162,37 @@ class UniversalEndpointsIntegrationTest {
         BookingStep hotelStep = storedOrder.addBookingStep(BookingType.HOTEL, hotelResource, new BigDecimal("5000.00"));
         ReflectionTestUtils.setField(hotelStep, "id", UUID.randomUUID());
 
+        UUID alternativeRoomId = UUID.randomUUID();
         mockMvc.perform(put("/api/v1/orders/{id}/steps", orderId)
                         .contentType(MediaType.APPLICATION_JSON)
                         .content("""
                                 {
                                   "type": "HOTEL",
                                   "resourceId": "%s",
-                                  "price": 7500.00
+                                  "price": 7500.00,
+                                  "checkIn": "2026-12-10",
+                                  "checkOut": "2026-12-15",
+                                  "rooms": [
+                                    {
+                                      "roomId": "%s",
+                                      "category": "Стандарт",
+                                      "tariff": "Базовый",
+                                      "price": 7500.00,
+                                      "quantity": 1
+                                    }
+                                  ]
                                 }
-                                """.formatted(newHotelResource)))
+                                """.formatted(newHotelResource, alternativeRoomId)))
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.bookingSteps[1].resourceId").value(newHotelResource.toString()))
+                .andExpect(jsonPath("$.bookingSteps[1].checkIn").value("2026-12-10"))
+                .andExpect(jsonPath("$.bookingSteps[1].checkOut").value("2026-12-15"))
                 .andExpect(jsonPath("$.bookingSteps[1].price").value(7500.00))
                 .andExpect(jsonPath("$.basePrice").value(17500.00));
 
         assertEquals(newHotelResource, hotelStep.getResourceId());
+        assertEquals("2026-12-10", hotelStep.getCheckIn());
+        assertEquals("2026-12-15", hotelStep.getCheckOut());
         assertEquals(new BigDecimal("7500.00"), hotelStep.getPrice());
     }
 

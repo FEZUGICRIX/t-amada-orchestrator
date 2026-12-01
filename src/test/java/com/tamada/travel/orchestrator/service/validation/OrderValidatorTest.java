@@ -33,7 +33,7 @@ class OrderValidatorTest {
     void shouldAcceptValidBookings() {
         List<CreateBookingStepRequest> bookings = List.of(
                 new CreateBookingStepRequest(BookingType.FLIGHT, UUID.randomUUID()),
-                new CreateBookingStepRequest(BookingType.HOTEL, UUID.randomUUID())
+                validHotelStep(UUID.randomUUID(), new BigDecimal("10000.00"))
         );
 
         assertDoesNotThrow(() -> validator.validateBookings(bookings));
@@ -159,6 +159,8 @@ class OrderValidatorTest {
                         UUID.randomUUID(),
                         new BigDecimal("20000.00"),
                         3,
+                        "2026-12-10",
+                        "2026-12-15",
                         List.of(
                                 new HotelRoomRequest("Люкс", "Тариф", new BigDecimal("10000.00")),
                                 new HotelRoomRequest("Стандарт", "Тариф", new BigDecimal("10000.00"))
@@ -170,7 +172,7 @@ class OrderValidatorTest {
                 InvalidBookingDataException.class,
                 () -> validator.validateBookings(bookings)
         );
-        assertTrue(ex.getMessage().contains("does not match provided rooms size"));
+        assertTrue(ex.getMessage().contains("does not match total requested rooms quantity"));
     }
 
     @Test
@@ -182,6 +184,8 @@ class OrderValidatorTest {
                         UUID.randomUUID(),
                         new BigDecimal("15000.00"),
                         2,
+                        "2026-12-10",
+                        "2026-12-15",
                         List.of(
                                 new HotelRoomRequest("Люкс", "Тариф", new BigDecimal("10000.00")),
                                 new HotelRoomRequest("Стандарт", "Тариф", new BigDecimal("10000.00"))
@@ -194,6 +198,124 @@ class OrderValidatorTest {
                 () -> validator.validateBookings(bookings)
         );
         assertTrue(ex.getMessage().contains("does not match total room price"));
+    }
+
+    @Test
+    void shouldCalculateRoomsCountAndPriceConsideringQuantity() {
+        List<HotelRoomRequest> rooms = List.of(
+                new HotelRoomRequest(
+                        UUID.randomUUID(),
+                        null,
+                        "Люкс",
+                        "С завтраком",
+                        "BB",
+                        new BigDecimal("10000.00"),
+                        2,
+                        null,
+                        null
+                ),
+                new HotelRoomRequest(
+                        UUID.randomUUID(),
+                        null,
+                        "Стандарт",
+                        "Базовый",
+                        "RO",
+                        new BigDecimal("5000.00"),
+                        1,
+                        null,
+                        null
+                )
+        );
+
+        CreateBookingStepRequest hotel = new CreateBookingStepRequest(
+                BookingType.HOTEL,
+                UUID.randomUUID(),
+                new BigDecimal("25000.00"),
+                3,
+                "2026-12-10",
+                "2026-12-15",
+                rooms
+        );
+
+        assertDoesNotThrow(() -> validator.validateBookings(List.of(
+                new CreateBookingStepRequest(BookingType.FLIGHT, UUID.randomUUID()),
+                hotel
+        )));
+    }
+
+    @Test
+    void shouldRejectHotelWithoutRoomsOrStayDates() {
+        CreateBookingStepRequest flight = new CreateBookingStepRequest(BookingType.FLIGHT, UUID.randomUUID());
+
+        InvalidBookingDataException noCheckIn = assertThrows(
+                InvalidBookingDataException.class,
+                () -> validator.validateBookings(List.of(
+                        flight,
+                        new CreateBookingStepRequest(
+                                BookingType.HOTEL,
+                                UUID.randomUUID(),
+                                new BigDecimal("10000.00"),
+                                1,
+                                null,
+                                "2026-12-15",
+                                List.of(new HotelRoomRequest("Стандарт", "Тариф", new BigDecimal("10000.00")))
+                        )
+                ))
+        );
+        assertTrue(noCheckIn.getMessage().contains("checkIn"));
+
+        InvalidBookingDataException checkOutBeforeCheckIn = assertThrows(
+                InvalidBookingDataException.class,
+                () -> validator.validateBookings(List.of(
+                        flight,
+                        new CreateBookingStepRequest(
+                                BookingType.HOTEL,
+                                UUID.randomUUID(),
+                                new BigDecimal("10000.00"),
+                                1,
+                                "2026-12-15",
+                                "2026-12-15",
+                                List.of(new HotelRoomRequest("Стандарт", "Тариф", new BigDecimal("10000.00")))
+                        )
+                ))
+        );
+        assertTrue(checkOutBeforeCheckIn.getMessage().contains("checkOut must be after checkIn"));
+
+        InvalidBookingDataException emptyRooms = assertThrows(
+                InvalidBookingDataException.class,
+                () -> validator.validateBookings(List.of(
+                        flight,
+                        new CreateBookingStepRequest(
+                                BookingType.HOTEL,
+                                UUID.randomUUID(),
+                                new BigDecimal("10000.00"),
+                                null,
+                                "2026-12-10",
+                                "2026-12-15",
+                                List.of()
+                        )
+                ))
+        );
+        assertTrue(emptyRooms.getMessage().contains("Rooms must not be empty"));
+    }
+
+    @Test
+    void shouldRejectStayDatesOnNonHotelStep() {
+        CreateBookingStepRequest flightWithDates = new CreateBookingStepRequest(
+                BookingType.FLIGHT,
+                UUID.randomUUID(),
+                new BigDecimal("10000.00"),
+                null,
+                "2026-12-10",
+                "2026-12-15",
+                null
+        );
+
+        InvalidBookingDataException ex = assertThrows(
+                InvalidBookingDataException.class,
+                () -> validator.validateBookings(List.of(flightWithDates))
+        );
+        assertTrue(ex.getMessage().contains("Check-in and check-out dates can only be specified for HOTEL"));
     }
 
     @Test
@@ -251,6 +373,18 @@ class OrderValidatorTest {
         assertThrows(
                 InvalidBookingDataException.class,
                 () -> validator.validatePassengers(List.of(passenger(null)))
+        );
+    }
+
+    private CreateBookingStepRequest validHotelStep(UUID hotelId, BigDecimal price) {
+        return new CreateBookingStepRequest(
+                BookingType.HOTEL,
+                hotelId,
+                price,
+                1,
+                "2026-12-10",
+                "2026-12-15",
+                List.of(new HotelRoomRequest("Стандарт", "Базовый", price))
         );
     }
 

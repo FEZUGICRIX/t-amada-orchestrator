@@ -653,4 +653,74 @@ class RestBookingClientTest {
         assertEquals(externalBookingId, response.id());
         server.verify();
     }
+
+    @Test
+    void shouldSerializeHotelCheckInCheckOutAndRoomQuantityInBookingRequest() {
+        RestClient.Builder builder = RestClient.builder();
+        MockRestServiceServer server = MockRestServiceServer.bindTo(builder).build();
+        BookingClient client = new RestBookingClient(
+                BookingType.HOTEL,
+                builder,
+                URI.create("http://localhost:3002"),
+                "/api/v1/hotel/book",
+                "/api/v1/hotel/cancel"
+        );
+        UUID hotelId = UUID.randomUUID();
+        UUID roomId = UUID.randomUUID();
+        UUID bookingReference = UUID.randomUUID();
+        UUID externalBookingId = UUID.randomUUID();
+        Instant createdAt = Instant.parse("2026-12-01T10:15:30Z");
+
+        server.expect(requestTo("http://localhost:3002/api/v1/hotel/book"))
+                .andExpect(method(HttpMethod.POST))
+                .andExpect(content().contentTypeCompatibleWith(MediaType.APPLICATION_JSON))
+                .andExpect(jsonPath("$.resourceId").value(hotelId.toString()))
+                .andExpect(jsonPath("$.bookingReference").value(bookingReference.toString()))
+                .andExpect(jsonPath("$.checkIn").value("2026-12-10"))
+                .andExpect(jsonPath("$.checkOut").value("2026-12-15"))
+                .andExpect(jsonPath("$.rooms[0].roomId").value(roomId.toString()))
+                .andExpect(jsonPath("$.rooms[0].quantity").value(2))
+                .andRespond(withSuccess(
+                        """
+                                {
+                                  "id": "%s",
+                                  "bookingReference": "%s",
+                                  "status": "CONFIRMED",
+                                  "createdAt": "%s"
+                                }
+                                """.formatted(externalBookingId, bookingReference, createdAt),
+                        MediaType.APPLICATION_JSON
+                ));
+
+        BookingRequest request = new BookingRequest(
+                hotelId,
+                bookingReference,
+                new BigDecimal("20000.00"),
+                "RUB",
+                null,
+                2,
+                0,
+                0,
+                "2026-12-10",
+                "2026-12-15",
+                java.util.List.of(new BookingRequest.RoomDetail(
+                        UUID.randomUUID(),
+                        roomId,
+                        roomId.toString(),
+                        "Люкс",
+                        "С завтраком",
+                        "BB",
+                        new BigDecimal("10000.00"),
+                        2,
+                        null,
+                        null
+                )),
+                null
+        );
+
+        BookingResponse response = client.book(request);
+
+        assertEquals(externalBookingId, response.id());
+        server.verify();
+    }
 }

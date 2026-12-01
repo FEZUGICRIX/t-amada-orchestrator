@@ -134,6 +134,10 @@ public record OrderCreatedOutboxPayload(
             BigDecimal price,
             @JsonInclude(JsonInclude.Include.NON_NULL)
             Integer roomsCount,
+            @JsonInclude(JsonInclude.Include.NON_NULL)
+            String checkIn,
+            @JsonInclude(JsonInclude.Include.NON_NULL)
+            String checkOut,
             @JsonInclude(JsonInclude.Include.NON_EMPTY)
             List<HotelRoomPayload> rooms
     ) {
@@ -142,9 +146,21 @@ public record OrderCreatedOutboxPayload(
                 BookingType type,
                 UUID resourceId,
                 BookingStatus status,
+                BigDecimal price,
+                Integer roomsCount,
+                List<HotelRoomPayload> rooms
+        ) {
+            this(stepId, type, resourceId, status, price, roomsCount, null, null, rooms);
+        }
+
+        public SelectedOptionPayload(
+                UUID stepId,
+                BookingType type,
+                UUID resourceId,
+                BookingStatus status,
                 BigDecimal price
         ) {
-            this(stepId, type, resourceId, status, price, null, null);
+            this(stepId, type, resourceId, status, price, null, null, null, null);
         }
 
         public SelectedOptionPayload(
@@ -153,12 +169,14 @@ public record OrderCreatedOutboxPayload(
                 UUID resourceId,
                 BookingStatus status
         ) {
-            this(stepId, type, resourceId, status, BigDecimal.ZERO.setScale(2, RoundingMode.HALF_UP), null, null);
+            this(stepId, type, resourceId, status, BigDecimal.ZERO.setScale(2, RoundingMode.HALF_UP), null, null, null, null);
         }
     }
 
     public record HotelRoomPayload(
             UUID id,
+            @JsonInclude(JsonInclude.Include.NON_NULL)
+            UUID roomId,
             @JsonInclude(JsonInclude.Include.NON_NULL)
             String variantId,
             String category,
@@ -166,6 +184,8 @@ public record OrderCreatedOutboxPayload(
             @JsonInclude(JsonInclude.Include.NON_NULL)
             String mealType,
             BigDecimal price,
+            @JsonInclude(JsonInclude.Include.NON_NULL)
+            Integer quantity,
             @JsonInclude(JsonInclude.Include.NON_NULL)
             String cancellationPolicy,
             String stayConditions
@@ -177,7 +197,20 @@ public record OrderCreatedOutboxPayload(
                 BigDecimal price,
                 String stayConditions
         ) {
-            this(id, null, category, tariff, null, price, null, stayConditions);
+            this(id, null, null, category, tariff, null, price, 1, null, stayConditions);
+        }
+
+        public HotelRoomPayload(
+                UUID id,
+                String variantId,
+                String category,
+                String tariff,
+                String mealType,
+                BigDecimal price,
+                String cancellationPolicy,
+                String stayConditions
+        ) {
+            this(id, null, variantId, category, tariff, mealType, price, 1, cancellationPolicy, stayConditions);
         }
     }
 }

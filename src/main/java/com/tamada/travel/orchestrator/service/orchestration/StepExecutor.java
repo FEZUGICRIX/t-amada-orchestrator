@@ -129,15 +129,20 @@ public class StepExecutor {
                         ? step.getRooms().stream()
                         .map(r -> new BookingRequest.RoomDetail(
                                 r.getId(),
+                                r.getRoomId(),
                                 r.getVariantId(),
                                 r.getCategory(),
                                 r.getTariff(),
                                 r.getMealType(),
                                 r.getPrice(),
+                                r.getQuantity(),
                                 r.getCancellationPolicy(),
                                 r.getStayConditions()))
                         .toList()
                         : null;
+
+                String checkIn = (step != null && step.getType() == BookingType.HOTEL) ? step.getCheckIn() : null;
+                String checkOut = (step != null && step.getType() == BookingType.HOTEL) ? step.getCheckOut() : null;
 
                 boolean hasPassengers = order.getPassengers() != null && !order.getPassengers().isEmpty();
                 Integer seatsCount = hasPassengers ? order.calculateSeatsCount() : null;
@@ -158,6 +163,8 @@ public class StepExecutor {
                         adultsCount,
                         childrenCount,
                         infantsCount,
+                        checkIn,
+                        checkOut,
                         rooms,
                         contact
                 );

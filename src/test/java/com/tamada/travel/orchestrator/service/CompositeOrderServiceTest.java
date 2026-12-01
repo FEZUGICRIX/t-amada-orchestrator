@@ -75,8 +75,7 @@ class CompositeOrderServiceTest {
                 List.of(
                         new CreateBookingStepRequest(
                                 BookingType.FLIGHT, flightResourceId),
-                        new CreateBookingStepRequest(
-                                BookingType.HOTEL, hotelResourceId)));
+                        validHotelStep(hotelResourceId, BigDecimal.ZERO)));
 
         when(repository.save(any(CompositeOrder.class)))
                 .thenAnswer(invocation -> invocation.getArgument(0));
@@ -112,8 +111,7 @@ class CompositeOrderServiceTest {
                 List.of(
                         new CreateBookingStepRequest(
                                 BookingType.FLIGHT, flightResourceId, new BigDecimal("20000.00")),
-                        new CreateBookingStepRequest(
-                                BookingType.HOTEL, hotelResourceId, new BigDecimal("10000.00"))));
+                        validHotelStep(hotelResourceId, new BigDecimal("10000.00"))));
 
         when(repository.save(any(CompositeOrder.class)))
                 .thenAnswer(invocation -> invocation.getArgument(0));
@@ -145,7 +143,7 @@ class CompositeOrderServiceTest {
         List<CreateBookingStepRequest> bookings = List.of(
                 new CreateBookingStepRequest(BookingType.FLIGHT, flightOutId),
                 new CreateBookingStepRequest(BookingType.FLIGHT, flightReturnId),
-                new CreateBookingStepRequest(BookingType.HOTEL, hotelId),
+                validHotelStep(hotelId, BigDecimal.ZERO),
                 new CreateBookingStepRequest(BookingType.INSURANCE, insuranceId),
                 new CreateBookingStepRequest(BookingType.TRANSFER, transferId)
         );
@@ -357,13 +355,16 @@ class CompositeOrderServiceTest {
     void shouldCreateOrderWithMultipleHotelRoomsAndCalculatePricing() {
         UUID hotelId = UUID.randomUUID();
 
+        UUID catalogRoomId = UUID.randomUUID();
         List<HotelRoomRequest> rooms = List.of(
                 new HotelRoomRequest(
+                        catalogRoomId,
                         "var-luxe-bb",
                         "Люкс",
                         "С завтраком",
                         "BB",
                         new BigDecimal("12000.00"),
+                        2,
                         "Бесплатная отмена до 14:00 дня заезда",
                         "Завтрак включен"
                 ),
@@ -374,7 +375,9 @@ class CompositeOrderServiceTest {
                 BookingType.HOTEL,
                 hotelId,
                 null,
-                2,
+                3,
+                "2026-12-10",
+                "2026-12-15",
                 rooms
         );
 
@@ -397,17 +400,21 @@ class CompositeOrderServiceTest {
         var stepResponse = response.bookingSteps().get(1);
         assertEquals(BookingType.HOTEL, stepResponse.type());
         assertEquals(hotelId, stepResponse.resourceId());
-        assertEquals(new BigDecimal("20000.00"), stepResponse.price());
-        assertEquals(2, stepResponse.roomsCount());
+        assertEquals("2026-12-10", stepResponse.checkIn());
+        assertEquals("2026-12-15", stepResponse.checkOut());
+        assertEquals(new BigDecimal("32000.00"), stepResponse.price());
+        assertEquals(3, stepResponse.roomsCount());
         assertNotNull(stepResponse.rooms());
         assertEquals(2, stepResponse.rooms().size());
 
         var room1 = stepResponse.rooms().get(0);
+        assertEquals(catalogRoomId, room1.roomId());
         assertEquals("var-luxe-bb", room1.variantId());
         assertEquals("Люкс", room1.category());
         assertEquals("С завтраком", room1.tariff());
         assertEquals("BB", room1.mealType());
         assertEquals(new BigDecimal("12000.00"), room1.price());
+        assertEquals(2, room1.quantity());
         assertEquals("Бесплатная отмена до 14:00 дня заезда", room1.cancellationPolicy());
         assertEquals("Завтрак включен", room1.stayConditions());
 
@@ -415,12 +422,13 @@ class CompositeOrderServiceTest {
         assertEquals("Стандарт", room2.category());
         assertEquals("Без питания", room2.tariff());
         assertEquals(new BigDecimal("8000.00"), room2.price());
+        assertEquals(1, room2.quantity());
         assertEquals("Невозвратный тариф", room2.stayConditions());
 
-        // Base price: 20000.00, fee (0.67%): 134.00, total: 20134.00
-        assertEquals(new BigDecimal("20000.00"), response.basePrice());
-        assertEquals(new BigDecimal("134.00"), response.serviceFee());
-        assertEquals(new BigDecimal("20134.00"), response.totalPrice());
+        // Base price: 32000.00, fee (0.67%): 214.40, total: 32214.40
+        assertEquals(new BigDecimal("32000.00"), response.basePrice());
+        assertEquals(new BigDecimal("214.40"), response.serviceFee());
+        assertEquals(new BigDecimal("32214.40"), response.totalPrice());
 
         verify(repository).save(any(CompositeOrder.class));
         verify(outboxService).saveOrderCreatedEvent(any(CompositeOrder.class));
@@ -437,6 +445,8 @@ class CompositeOrderServiceTest {
                 UUID.randomUUID(),
                 new BigDecimal("10000.00"),
                 3,
+                "2026-12-10",
+                "2026-12-15",
                 List.of(
                         new HotelRoomRequest("Люкс", "С завтраком", new BigDecimal("5000.00")),
                         new HotelRoomRequest("Стандарт", "Базовый", new BigDecimal("5000.00"))
@@ -445,10 +455,11 @@ class CompositeOrderServiceTest {
 
         CreateOrderRequest request = new CreateOrderRequest(List.of(flightStep, hotelStepReq));
 
-        assertThrows(
+        InvalidBookingDataException ex = assertThrows(
                 InvalidBookingDataException.class,
                 () -> service.createOrder(request)
         );
+        assertTrue(ex.getMessage().contains("Rooms count"));
     }
 
     @Test
@@ -462,15 +473,18 @@ class CompositeOrderServiceTest {
                 UUID.randomUUID(),
                 new BigDecimal("10000.00"),
                 2,
+                "2026-12-10",
+                "2026-12-15",
                 null
         );
 
         CreateOrderRequest request = new CreateOrderRequest(List.of(flightStep, hotelStepReq));
 
-        assertThrows(
+        InvalidBookingDataException ex = assertThrows(
                 InvalidBookingDataException.class,
                 () -> service.createOrder(request)
         );
+        assertTrue(ex.getMessage().contains("Rooms must not be empty"));
     }
 
     @Test
@@ -502,6 +516,8 @@ class CompositeOrderServiceTest {
                 UUID.randomUUID(),
                 new BigDecimal("15000.00"),
                 2,
+                "2026-12-10",
+                "2026-12-15",
                 List.of(
                         new HotelRoomRequest("Люкс", "С завтраком", new BigDecimal("6000.00")),
                         new HotelRoomRequest("Стандарт", "Базовый", new BigDecimal("6000.00"))
@@ -510,10 +526,11 @@ class CompositeOrderServiceTest {
 
         CreateOrderRequest request = new CreateOrderRequest(List.of(flightStep, hotelStepReq));
 
-        assertThrows(
+        InvalidBookingDataException ex = assertThrows(
                 InvalidBookingDataException.class,
                 () -> service.createOrder(request)
         );
+        assertTrue(ex.getMessage().contains("does not match total room price"));
     }
 
     @Test
@@ -592,7 +609,13 @@ class CompositeOrderServiceTest {
         when(repository.findById(orderId)).thenReturn(Optional.of(order));
         when(repository.save(any(CompositeOrder.class))).thenAnswer(invocation -> invocation.getArgument(0));
 
-        ReplaceHotelRequest request = new ReplaceHotelRequest(newHotelId, new BigDecimal("9500.00"));
+        ReplaceHotelRequest request = new ReplaceHotelRequest(
+                newHotelId,
+                new BigDecimal("9500.00"),
+                "2026-12-12",
+                "2026-12-18",
+                List.of(new HotelRoomRequest("Стандарт", "Базовый", new BigDecimal("9500.00")))
+        );
         OrderResponse response = service.replaceHotel(orderId, request);
 
         assertNotNull(response);
@@ -604,6 +627,8 @@ class CompositeOrderServiceTest {
         assertEquals(newHotelId, updatedHotel.resourceId());
         assertEquals(BookingStatus.PENDING, updatedHotel.status());
         assertEquals(new BigDecimal("9500.00"), updatedHotel.price());
+        assertEquals("2026-12-12", updatedHotel.checkIn());
+        assertEquals("2026-12-18", updatedHotel.checkOut());
         // Verify no compensator call because old hotel was FAILED, not CONFIRMED
         verify(compensator, never()).compensateSingleStep(any(), any(), any(), any());
         verify(repository).save(order);
@@ -638,7 +663,13 @@ class CompositeOrderServiceTest {
             return null;
         }).when(compensator).compensateSingleStep(eq(orderId), eq(hotelStepId), any(), any());
 
-        ReplaceHotelRequest request = new ReplaceHotelRequest(newHotelId, new BigDecimal("11000.00"));
+        ReplaceHotelRequest request = new ReplaceHotelRequest(
+                newHotelId,
+                new BigDecimal("11000.00"),
+                "2026-12-15",
+                "2026-12-20",
+                List.of(new HotelRoomRequest("Люкс", "С завтраком", new BigDecimal("11000.00")))
+        );
         OrderResponse response = service.replaceHotel(orderId, request);
 
         assertNotNull(response);
@@ -652,6 +683,8 @@ class CompositeOrderServiceTest {
 
         assertEquals(newHotelId, updatedHotel.resourceId());
         assertEquals(BookingStatus.PENDING, updatedHotel.status());
+        assertEquals("2026-12-15", updatedHotel.checkIn());
+        assertEquals("2026-12-20", updatedHotel.checkOut());
         // Flight ticket is preserved
         BookingStepResponse flight = response.bookingSteps().stream()
                 .filter(s -> s.type() == BookingType.FLIGHT)
@@ -727,5 +760,60 @@ class CompositeOrderServiceTest {
 
         assertThrows(InvalidBookingDataException.class, () -> service.createOrder(request));
         verify(repository, never()).save(any());
+    }
+
+    @Test
+    void shouldCreateOrderWithRoomIdOnlyWithoutCategoryAndTariff() {
+        UUID hotelId = UUID.randomUUID();
+        UUID catalogRoomId = UUID.randomUUID();
+
+        CreateBookingStepRequest flightStep = new CreateBookingStepRequest(
+                BookingType.FLIGHT,
+                UUID.randomUUID(),
+                new BigDecimal("10000.00")
+        );
+        CreateBookingStepRequest hotelStep = new CreateBookingStepRequest(
+                BookingType.HOTEL,
+                hotelId,
+                null,
+                2,
+                "2026-12-10",
+                "2026-12-15",
+                List.of(new HotelRoomRequest(
+                        catalogRoomId,
+                        null,
+                        null,
+                        null,
+                        "BB",
+                        new BigDecimal("8500.00"),
+                        2,
+                        null,
+                        null
+                ))
+        );
+
+        when(repository.save(any(CompositeOrder.class)))
+                .thenAnswer(invocation -> invocation.getArgument(0));
+
+        OrderResponse response = service.createOrder(new CreateOrderRequest(List.of(flightStep, hotelStep)));
+
+        var mappedHotel = response.bookingSteps().get(1);
+        assertEquals(2, mappedHotel.roomsCount());
+        assertEquals(new BigDecimal("17000.00"), mappedHotel.price());
+        assertEquals(catalogRoomId, mappedHotel.rooms().get(0).roomId());
+        assertEquals("BB", mappedHotel.rooms().get(0).tariff());
+        assertEquals(2, mappedHotel.rooms().get(0).quantity());
+    }
+
+    private CreateBookingStepRequest validHotelStep(UUID hotelId, BigDecimal price) {
+        return new CreateBookingStepRequest(
+                BookingType.HOTEL,
+                hotelId,
+                price,
+                1,
+                "2026-12-10",
+                "2026-12-15",
+                List.of(new HotelRoomRequest("Стандарт", "Базовый", price))
+        );
     }
 }

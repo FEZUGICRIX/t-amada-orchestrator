@@ -161,13 +161,17 @@ class OutboxServiceTest {
         ReflectionTestUtils.setField(order, "id", orderId);
 
         UUID hotelId = UUID.randomUUID();
+        UUID catalogRoomId = UUID.randomUUID();
         var step = order.addBookingStep(BookingType.HOTEL, hotelId, BigDecimal.ZERO);
+        step.setStayDates("2026-12-10", "2026-12-15");
         step.addRoom(
+                catalogRoomId,
                 "var-luxe-bb",
                 "Люкс",
                 "С завтраком",
                 "BB",
                 new BigDecimal("12000.00"),
+                2,
                 "Бесплатная отмена за 24 часа",
                 "Завтрак включен"
         );
@@ -189,22 +193,27 @@ class OutboxServiceTest {
         assertEquals(1, payload.selectedOptions().size());
         var hotelOption = payload.selectedOptions().get(0);
         assertEquals(BookingType.HOTEL, hotelOption.type());
-        assertEquals(new BigDecimal("19000.00"), hotelOption.price());
-        assertEquals(2, hotelOption.roomsCount());
+        assertEquals(new BigDecimal("31000.00"), hotelOption.price());
+        assertEquals(3, hotelOption.roomsCount());
+        assertEquals("2026-12-10", hotelOption.checkIn());
+        assertEquals("2026-12-15", hotelOption.checkOut());
         assertNotNull(hotelOption.rooms());
         assertEquals(2, hotelOption.rooms().size());
 
+        assertEquals(catalogRoomId, hotelOption.rooms().get(0).roomId());
         assertEquals("var-luxe-bb", hotelOption.rooms().get(0).variantId());
         assertEquals("Люкс", hotelOption.rooms().get(0).category());
         assertEquals("С завтраком", hotelOption.rooms().get(0).tariff());
         assertEquals("BB", hotelOption.rooms().get(0).mealType());
         assertEquals(new BigDecimal("12000.00"), hotelOption.rooms().get(0).price());
+        assertEquals(2, hotelOption.rooms().get(0).quantity());
         assertEquals("Бесплатная отмена за 24 часа", hotelOption.rooms().get(0).cancellationPolicy());
         assertEquals("Завтрак включен", hotelOption.rooms().get(0).stayConditions());
 
         assertEquals("Стандарт", hotelOption.rooms().get(1).category());
         assertEquals("Базовый", hotelOption.rooms().get(1).tariff());
         assertEquals(new BigDecimal("7000.00"), hotelOption.rooms().get(1).price());
+        assertEquals(1, hotelOption.rooms().get(1).quantity());
         assertEquals("Без отмены", hotelOption.rooms().get(1).stayConditions());
     }
 

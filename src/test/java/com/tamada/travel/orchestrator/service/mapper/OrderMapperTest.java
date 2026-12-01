@@ -45,14 +45,18 @@ class OrderMapperTest {
         var flightStep = order.addBookingStep(BookingType.FLIGHT, UUID.randomUUID(), new BigDecimal("10000.00"));
         ReflectionTestUtils.setField(flightStep, "id", UUID.randomUUID());
 
-        var hotelStep = order.addBookingStep(BookingType.HOTEL, UUID.randomUUID(), new BigDecimal("15000.00"));
+        UUID catalogRoomId = UUID.randomUUID();
+        var hotelStep = order.addBookingStep(BookingType.HOTEL, UUID.randomUUID(), new BigDecimal("30000.00"));
         ReflectionTestUtils.setField(hotelStep, "id", UUID.randomUUID());
+        hotelStep.setStayDates("2026-12-10", "2026-12-15");
         hotelStep.addRoom(
+                catalogRoomId,
                 "var-luxe-bb",
                 "Люкс",
                 "С завтраком",
                 "BB",
                 new BigDecimal("15000.00"),
+                2,
                 "Бесплатная отмена за 24 часа",
                 "Завтрак включен"
         );
@@ -81,15 +85,19 @@ class OrderMapperTest {
 
         var hotelResponse = response.bookingSteps().get(1);
         assertEquals(BookingType.HOTEL, hotelResponse.type());
-        assertEquals(1, hotelResponse.roomsCount());
+        assertEquals(2, hotelResponse.roomsCount());
+        assertEquals("2026-12-10", hotelResponse.checkIn());
+        assertEquals("2026-12-15", hotelResponse.checkOut());
         assertNotNull(hotelResponse.rooms());
         assertEquals(1, hotelResponse.rooms().size());
         var mappedRoom = hotelResponse.rooms().get(0);
+        assertEquals(catalogRoomId, mappedRoom.roomId());
         assertEquals("var-luxe-bb", mappedRoom.variantId());
         assertEquals("Люкс", mappedRoom.category());
         assertEquals("С завтраком", mappedRoom.tariff());
         assertEquals("BB", mappedRoom.mealType());
         assertEquals(new BigDecimal("15000.00"), mappedRoom.price());
+        assertEquals(2, mappedRoom.quantity());
         assertEquals("Бесплатная отмена за 24 часа", mappedRoom.cancellationPolicy());
         assertEquals("Завтрак включен", mappedRoom.stayConditions());
     }

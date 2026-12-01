@@ -3,6 +3,7 @@ package com.tamada.travel.orchestrator.dto.outbox;
 import com.fasterxml.jackson.annotation.JsonInclude;
 import com.tamada.travel.orchestrator.model.BookingStatus;
 import com.tamada.travel.orchestrator.model.BookingType;
+import com.tamada.travel.orchestrator.model.InsurancePlan;
 import com.tamada.travel.orchestrator.model.OrderStatus;
 import com.tamada.travel.orchestrator.model.PassengerType;
 
@@ -139,8 +140,32 @@ public record OrderCreatedOutboxPayload(
             @JsonInclude(JsonInclude.Include.NON_NULL)
             String checkOut,
             @JsonInclude(JsonInclude.Include.NON_EMPTY)
-            List<HotelRoomPayload> rooms
+            List<HotelRoomPayload> rooms,
+            @JsonInclude(JsonInclude.Include.NON_NULL)
+            String departureDate,
+            @JsonInclude(JsonInclude.Include.NON_NULL)
+            String arrivalDate,
+            @JsonInclude(JsonInclude.Include.NON_NULL)
+            InsurancePlan insurancePlan,
+            @JsonInclude(JsonInclude.Include.NON_NULL)
+            Integer durationDays,
+            @JsonInclude(JsonInclude.Include.NON_NULL)
+            BigDecimal proposedPrice
     ) {
+        public SelectedOptionPayload(
+                UUID stepId,
+                BookingType type,
+                UUID resourceId,
+                BookingStatus status,
+                BigDecimal price,
+                Integer roomsCount,
+                String checkIn,
+                String checkOut,
+                List<HotelRoomPayload> rooms
+        ) {
+            this(stepId, type, resourceId, status, price, roomsCount, checkIn, checkOut, rooms, null, null, null, null, null);
+        }
+
         public SelectedOptionPayload(
                 UUID stepId,
                 BookingType type,
@@ -150,7 +175,7 @@ public record OrderCreatedOutboxPayload(
                 Integer roomsCount,
                 List<HotelRoomPayload> rooms
         ) {
-            this(stepId, type, resourceId, status, price, roomsCount, null, null, rooms);
+            this(stepId, type, resourceId, status, price, roomsCount, null, null, rooms, null, null, null, null, null);
         }
 
         public SelectedOptionPayload(
@@ -160,7 +185,7 @@ public record OrderCreatedOutboxPayload(
                 BookingStatus status,
                 BigDecimal price
         ) {
-            this(stepId, type, resourceId, status, price, null, null, null, null);
+            this(stepId, type, resourceId, status, price, null, null, null, null, null, null, null, null, null);
         }
 
         public SelectedOptionPayload(
@@ -169,7 +194,7 @@ public record OrderCreatedOutboxPayload(
                 UUID resourceId,
                 BookingStatus status
         ) {
-            this(stepId, type, resourceId, status, BigDecimal.ZERO.setScale(2, RoundingMode.HALF_UP), null, null, null, null);
+            this(stepId, type, resourceId, status, BigDecimal.ZERO.setScale(2, RoundingMode.HALF_UP), null, null, null, null, null, null, null, null, null);
         }
     }
 

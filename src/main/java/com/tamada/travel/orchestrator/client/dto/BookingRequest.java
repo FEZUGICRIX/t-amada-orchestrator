@@ -24,11 +24,32 @@ public record BookingRequest(
         Integer infantsCount,
         String checkIn,
         String checkOut,
+        String departureDate,
+        String arrivalDate,
+        String insurancePlan,
+        Integer durationDays,
         List<RoomDetail> rooms,
         CustomerContactDetail customerContact
 ) {
     public BookingRequest(UUID resourceId, UUID bookingReference) {
-        this(resourceId, bookingReference, null, null, null, null, null, null, null, null, null, null);
+        this(resourceId, bookingReference, null, null, null, null, null, null, null, null, null, null, null, null, null, null);
+    }
+
+    public BookingRequest(
+            UUID resourceId,
+            UUID bookingReference,
+            BigDecimal price,
+            String currency,
+            Integer seatsCount,
+            Integer adultsCount,
+            Integer childrenCount,
+            Integer infantsCount,
+            String checkIn,
+            String checkOut,
+            List<RoomDetail> rooms,
+            CustomerContactDetail customerContact
+    ) {
+        this(resourceId, bookingReference, price, currency, seatsCount, adultsCount, childrenCount, infantsCount, checkIn, checkOut, null, null, null, null, rooms, customerContact);
     }
 
     public BookingRequest(
@@ -43,7 +64,7 @@ public record BookingRequest(
             List<RoomDetail> rooms,
             CustomerContactDetail customerContact
     ) {
-        this(resourceId, bookingReference, price, currency, seatsCount, adultsCount, childrenCount, infantsCount, null, null, rooms, customerContact);
+        this(resourceId, bookingReference, price, currency, seatsCount, adultsCount, childrenCount, infantsCount, null, null, null, null, null, null, rooms, customerContact);
     }
 
     @JsonInclude(JsonInclude.Include.NON_NULL)

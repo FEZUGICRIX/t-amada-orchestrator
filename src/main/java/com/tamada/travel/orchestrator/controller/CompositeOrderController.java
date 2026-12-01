@@ -229,6 +229,41 @@ public class CompositeOrderController {
         return service.startOrderAsync(id);
     }
 
+    @PostMapping(value = {"/{id}/confirm-price", "/{id}/price/confirm", "/{id}/confirm"})
+    @Operation(
+            summary = "Подтвердить изменение цены поставщиком и продолжить выполнение заказа",
+            description = "Подтверждает новую цену поставщика для шагов в статусе AWAITING_PRICE_CONFIRMATION, пересчитывает итоговую стоимость и сервисный сбор (0.67%) и возобновляет выполнение саги."
+    )
+    @ApiResponses({
+            @ApiResponse(responseCode = "200", description = "Изменение цены подтверждено, заказ обработан"),
+            @ApiResponse(responseCode = "202", description = "Изменение цены подтверждено, продолжение саги запущено асинхронно"),
+            @ApiResponse(responseCode = "404", description = "Заказ не найден", content = @Content(schema = @Schema(implementation = ErrorResponse.class))),
+            @ApiResponse(responseCode = "409", description = "Заказ не находится в статусе ожидания подтверждения цены", content = @Content(schema = @Schema(implementation = ErrorResponse.class)))
+    })
+    public ResponseEntity<OrderResponse> confirmPriceChange(
+            @PathVariable UUID id,
+            @RequestParam(required = false, defaultValue = "false") boolean async,
+            @RequestHeader(value = "Prefer", required = false) String preferHeader) {
+        if (isAsyncPreferred(async, preferHeader)) {
+            return ResponseEntity.status(HttpStatus.ACCEPTED).body(service.confirmPriceChangeAsync(id));
+        }
+        return ResponseEntity.ok(service.confirmPriceChange(id));
+    }
+
+    @PostMapping(value = {"/{id}/reject-price", "/{id}/price/reject"})
+    @Operation(
+            summary = "Отклонить изменение цены поставщиком и отменить заказ",
+            description = "Отклоняет новую цену поставщика, запускает компенсацию подтвержденных и удерживаемых броней и переводит заказ в статус CANCELLED."
+    )
+    @ApiResponses({
+            @ApiResponse(responseCode = "200", description = "Изменение цены отклонено, заказ отменен"),
+            @ApiResponse(responseCode = "404", description = "Заказ не найден", content = @Content(schema = @Schema(implementation = ErrorResponse.class))),
+            @ApiResponse(responseCode = "409", description = "Заказ не находится в статусе ожидания подтверждения цены", content = @Content(schema = @Schema(implementation = ErrorResponse.class)))
+    })
+    public OrderResponse rejectPriceChange(@PathVariable UUID id) {
+        return service.rejectPriceChange(id);
+    }
+
     @PostMapping(value = {"/{id}/hotel/replace", "/{id}/replace-hotel", "/{id}/hotel"})
     @Operation(
             summary = "Заменить отель на альтернативный с сохранением выкупленных билетов",

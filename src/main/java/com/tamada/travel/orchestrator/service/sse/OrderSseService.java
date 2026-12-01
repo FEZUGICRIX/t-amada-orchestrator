@@ -150,6 +150,42 @@ public class OrderSseService {
         )));
     }
 
+    public void publishStepPriceChanged(
+            UUID orderId,
+            UUID stepId,
+            BookingType type,
+            java.math.BigDecimal oldPrice,
+            java.math.BigDecimal newPrice,
+            String userMessage
+    ) {
+        publish(orderId, OrderEvent.of("step-price-changed", orderId, new StepPriceChangedPayload(
+                orderId,
+                stepId,
+                type,
+                BookingStatus.AWAITING_PRICE_CONFIRMATION.name(),
+                oldPrice,
+                newPrice,
+                userMessage,
+                Instant.now()
+        )));
+    }
+
+    public void publishOrderAwaitingConfirmation(
+            UUID orderId,
+            java.math.BigDecimal currentTotalPrice,
+            java.math.BigDecimal proposedTotalPrice,
+            String userMessage
+    ) {
+        publish(orderId, OrderEvent.of("order-awaiting-confirmation", orderId, new OrderAwaitingConfirmationPayload(
+                orderId,
+                OrderStatus.AWAITING_USER_CONFIRMATION.name(),
+                currentTotalPrice,
+                proposedTotalPrice,
+                userMessage,
+                Instant.now()
+        )));
+    }
+
     public void publishStepFailed(
             UUID orderId,
             UUID stepId,
@@ -393,6 +429,30 @@ public class OrderSseService {
             BookingType type,
             String status,
             String cancellationReason,
+            String userMessage,
+            Instant timestamp
+    ) {
+    }
+
+    @JsonInclude(JsonInclude.Include.NON_NULL)
+    public record StepPriceChangedPayload(
+            UUID orderId,
+            UUID stepId,
+            BookingType type,
+            String status,
+            java.math.BigDecimal oldPrice,
+            java.math.BigDecimal newPrice,
+            String userMessage,
+            Instant timestamp
+    ) {
+    }
+
+    @JsonInclude(JsonInclude.Include.NON_NULL)
+    public record OrderAwaitingConfirmationPayload(
+            UUID orderId,
+            String status,
+            java.math.BigDecimal currentTotalPrice,
+            java.math.BigDecimal proposedTotalPrice,
             String userMessage,
             Instant timestamp
     ) {

@@ -51,14 +51,35 @@ public record CreateBookingStepRequest(
         @ArraySchema(schema = @Schema(description = "Параметры каждого выбранного номера (только для отеля)"))
         @Size(max = 10, message = "Rooms must contain no more than 10 items")
         @JsonProperty("rooms")
-        List<@NotNull(message = "Room must not be null") @Valid HotelRoomRequest> rooms
+        List<@NotNull(message = "Room must not be null") @Valid HotelRoomRequest> rooms,
+
+        @Schema(description = "Дата вылета (YYYY-MM-DD или ISO-8601, только для FLIGHT)", example = "2026-12-10")
+        @JsonProperty("departureDate")
+        @JsonAlias({"departure_date", "departureAt", "departure_at"})
+        String departureDate,
+
+        @Schema(description = "Дата прилёта (YYYY-MM-DD или ISO-8601, только для FLIGHT)", example = "2026-12-16")
+        @JsonProperty("arrivalDate")
+        @JsonAlias({"arrival_date", "arrivalAt", "arrival_at"})
+        String arrivalDate,
+
+        @Schema(description = "Тарифный план страхования (BASIC или EXTENDED, только для INSURANCE)", example = "BASIC")
+        @JsonProperty("insurancePlan")
+        @JsonAlias({"insurance_plan", "plan", "coverageType", "coverage_type", "tariff"})
+        String insurancePlan,
+
+        @Schema(description = "Длительность поездки в днях (вычисляется по датам перелётов/проживания)", example = "6")
+        @JsonProperty("durationDays")
+        @JsonAlias({"duration_days", "days"})
+        @Positive(message = "Duration days must be positive")
+        Integer durationDays
 ) {
     public CreateBookingStepRequest(BookingType type, UUID resourceId) {
-        this(type, resourceId, BigDecimal.ZERO, null, null, null, null);
+        this(type, resourceId, BigDecimal.ZERO, null, null, null, null, null, null, null, null);
     }
 
     public CreateBookingStepRequest(BookingType type, UUID resourceId, BigDecimal price) {
-        this(type, resourceId, price, null, null, null, null);
+        this(type, resourceId, price, null, null, null, null, null, null, null, null);
     }
 
     public CreateBookingStepRequest(
@@ -67,7 +88,7 @@ public record CreateBookingStepRequest(
             BigDecimal price,
             List<HotelRoomRequest> rooms
     ) {
-        this(type, resourceId, price, totalQuantity(rooms), null, null, rooms);
+        this(type, resourceId, price, totalQuantity(rooms), null, null, rooms, null, null, null, null);
     }
 
     public CreateBookingStepRequest(
@@ -77,7 +98,19 @@ public record CreateBookingStepRequest(
             Integer roomsCount,
             List<HotelRoomRequest> rooms
     ) {
-        this(type, resourceId, price, roomsCount, null, null, rooms);
+        this(type, resourceId, price, roomsCount, null, null, rooms, null, null, null, null);
+    }
+
+    public CreateBookingStepRequest(
+            BookingType type,
+            UUID resourceId,
+            BigDecimal price,
+            Integer roomsCount,
+            String checkIn,
+            String checkOut,
+            List<HotelRoomRequest> rooms
+    ) {
+        this(type, resourceId, price, roomsCount, checkIn, checkOut, rooms, null, null, null, null);
     }
 
     private static Integer totalQuantity(List<HotelRoomRequest> rooms) {

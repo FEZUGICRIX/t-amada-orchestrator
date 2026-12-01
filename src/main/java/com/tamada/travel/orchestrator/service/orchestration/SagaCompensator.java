@@ -93,8 +93,41 @@ public class SagaCompensator {
                     .filter(s -> Objects.equals(s.getId(), stepId))
                     .findFirst()
                     .orElseThrow(() -> new InvalidStateTransitionException("Booking step not found: " + stepId));
+            if (step.getStatus() == BookingStatus.AWAITING_PRICE_CONFIRMATION
+                    && (step.getExternalId() == null || step.getExternalId().isBlank())) {
+                step.cancelPendingOrFailed(reason, userMessage);
+                order.recalculatePricing();
+                order.recordOperation(
+                        step,
+                        step.getType(),
+                        "MANUAL_CANCEL",
+                        "CANCELLED",
+                        null,
+                        null,
+                        null,
+                        userMessage,
+                        null,
+                        reason
+                );
+                return null;
+            }
             return toCancellationCommand(step);
         });
+
+        if (command == null) {
+            if (sseService != null) {
+                BookingStep step = inTransaction(() -> findBookingStep(orderId, stepId));
+                sseService.publishStepCancelled(
+                        orderId,
+                        stepId,
+                        step.getType(),
+                        BookingStatus.CANCELLED,
+                        reason,
+                        userMessage
+                );
+            }
+            return;
+        }
 
         cancelStep(orderId, command, null, userMessage, reason, userMessage);
     }
@@ -156,6 +189,7 @@ public class SagaCompensator {
             }
 
             order.cancel(finalOrderFailureReason, finalOrderUserMessage);
+            order.recalculatePricing();
 
             order.recordOperation(
                     null,
@@ -199,10 +233,21 @@ public class SagaCompensator {
             boolean cancelOrderWithoutConfirmedSteps
     ) {
         CompositeOrder order = findOrder(orderId);
+        for (BookingStep step : order.getBookingSteps()) {
+            if (step.getStatus() == BookingStatus.AWAITING_PRICE_CONFIRMATION
+                    && (step.getExternalId() == null || step.getExternalId().isBlank())) {
+                String skipReason = errorMessageResolver.resolveManualCancellationReason(step.getType());
+                String skipUserMsg = errorMessageResolver.resolveManualCancellationUserMessage(step.getType());
+                step.cancelPendingOrFailed(skipReason, skipUserMsg);
+                order.recalculatePricing();
+            }
+        }
+
         List<CancellationCommand> commands = order.getBookingSteps()
                 .reversed()
                 .stream()
                 .filter(step -> step.getStatus() == BookingStatus.CONFIRMED
+                        || step.getStatus() == BookingStatus.AWAITING_PRICE_CONFIRMATION
                         || step.getStatus() == BookingStatus.CANCELLING)
                 .map(this::toCancellationCommand)
                 .toList();
@@ -329,8 +374,11 @@ public class SagaCompensator {
 
         inTransaction(() -> {
             CompositeOrder order = findOrder(orderId);
-            BookingStep step = findBookingStep(orderId, command.stepId());
+            BookingStep step = order.findBookingStep(command.stepId())
+                    .orElseThrow(() -> new InvalidStateTransitionException(
+                            "Booking step not found: " + command.stepId()));
             step.cancel(compReason, compUserMsg);
+            order.recalculatePricing();
             order.recordOperation(
                     step,
                     command.type(),

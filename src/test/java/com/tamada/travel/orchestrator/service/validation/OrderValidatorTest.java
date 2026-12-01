@@ -376,6 +376,167 @@ class OrderValidatorTest {
         );
     }
 
+    @Test
+    void shouldValidateBasicAndExtendedInsuranceByDailyFormulaFromStayDates() {
+        List<PassengerRequest> twoPassengers = List.of(
+                passenger(PassengerType.ADULT),
+                passenger(PassengerType.CHILD)
+        );
+        CreateBookingStepRequest flight = new CreateBookingStepRequest(BookingType.FLIGHT, UUID.randomUUID());
+        CreateBookingStepRequest hotel = new CreateBookingStepRequest(
+                BookingType.HOTEL,
+                UUID.randomUUID(),
+                new BigDecimal("12000.00"),
+                1,
+                "2026-12-10",
+                "2026-12-16",
+                List.of(new HotelRoomRequest("Стандарт", "Базовый", new BigDecimal("12000.00")))
+        );
+
+        CreateBookingStepRequest basicInsurance = new CreateBookingStepRequest(
+                BookingType.INSURANCE,
+                UUID.randomUUID(),
+                new BigDecimal("900.00"),
+                null, null, null, null,
+                null, null, "BASIC", 6
+        );
+        var basicResult = validator.validateAndResolveInsurance(
+                basicInsurance, List.of(flight, hotel, basicInsurance), twoPassengers
+        );
+        org.junit.jupiter.api.Assertions.assertEquals(new BigDecimal("900.00"), basicResult.expectedPrice());
+        org.junit.jupiter.api.Assertions.assertEquals(6, basicResult.durationDays());
+
+        CreateBookingStepRequest extendedInsurance = new CreateBookingStepRequest(
+                BookingType.INSURANCE,
+                UUID.randomUUID(),
+                new BigDecimal("1080.00"),
+                null, null, null, null,
+                null, null, "EXTENDED", null
+        );
+        var extendedResult = validator.validateAndResolveInsurance(
+                extendedInsurance, List.of(flight, hotel, extendedInsurance), twoPassengers
+        );
+        org.junit.jupiter.api.Assertions.assertEquals(new BigDecimal("1080.00"), extendedResult.expectedPrice());
+        org.junit.jupiter.api.Assertions.assertEquals(6, extendedResult.durationDays());
+    }
+
+    @Test
+    void shouldValidateInsuranceDurationFromFlightDatesWithoutHotel() {
+        List<PassengerRequest> twoPassengers = List.of(
+                passenger(PassengerType.ADULT),
+                passenger(PassengerType.ADULT)
+        );
+        CreateBookingStepRequest outboundFlight = new CreateBookingStepRequest(
+                BookingType.FLIGHT,
+                UUID.randomUUID(),
+                new BigDecimal("10000.00"),
+                null, null, null, null,
+                "2026-12-10T08:00:00Z", "2026-12-10T12:00:00Z", null, null
+        );
+        CreateBookingStepRequest returnFlight = new CreateBookingStepRequest(
+                BookingType.FLIGHT,
+                UUID.randomUUID(),
+                new BigDecimal("10000.00"),
+                null, null, null, null,
+                "2026-12-16", "2026-12-16", null, null
+        );
+        CreateBookingStepRequest insurance = new CreateBookingStepRequest(
+                BookingType.INSURANCE,
+                UUID.randomUUID(),
+                null,
+                null, null, null, null,
+                null, null, "BASIC", null
+        );
+
+        var result = validator.validateAndResolveInsurance(
+                insurance, List.of(outboundFlight, returnFlight, insurance), twoPassengers
+        );
+        org.junit.jupiter.api.Assertions.assertEquals(6, result.durationDays());
+        org.junit.jupiter.api.Assertions.assertEquals(new BigDecimal("900.00"), result.expectedPrice());
+    }
+
+    @Test
+    void shouldRejectTamperedInsurancePriceOrDurationOrMissingPlan() {
+        List<PassengerRequest> twoPassengers = List.of(
+                passenger(PassengerType.ADULT),
+                passenger(PassengerType.ADULT)
+        );
+        CreateBookingStepRequest hotel = new CreateBookingStepRequest(
+                BookingType.HOTEL,
+                UUID.randomUUID(),
+                new BigDecimal("12000.00"),
+                1,
+                "2026-12-10",
+                "2026-12-16",
+                List.of(new HotelRoomRequest("Стандарт", "Базовый", new BigDecimal("12000.00")))
+        );
+
+        CreateBookingStepRequest tamperedPrice = new CreateBookingStepRequest(
+                BookingType.INSURANCE,
+                UUID.randomUUID(),
+                new BigDecimal("100.00"),
+                null, null, null, null,
+                null, null, "BASIC", null
+        );
+        InvalidBookingDataException priceEx = assertThrows(
+                InvalidBookingDataException.class,
+                () -> validator.validateAndResolveInsurance(
+                        tamperedPrice, List.of(hotel, tamperedPrice), twoPassengers
+                )
+        );
+        assertTrue(priceEx.getMessage().contains("900.00"));
+
+        CreateBookingStepRequest tamperedDuration = new CreateBookingStepRequest(
+                BookingType.INSURANCE,
+                UUID.randomUUID(),
+                new BigDecimal("150.00"),
+                null, null, null, null,
+                null, null, "BASIC", 1
+        );
+        InvalidBookingDataException durationEx = assertThrows(
+                InvalidBookingDataException.class,
+                () -> validator.validateAndResolveInsurance(
+                        tamperedDuration, List.of(hotel, tamperedDuration), twoPassengers
+                )
+        );
+        assertTrue(durationEx.getMessage().contains("durationDays"));
+
+        CreateBookingStepRequest missingPlan = new CreateBookingStepRequest(
+                BookingType.INSURANCE,
+                UUID.randomUUID(),
+                new BigDecimal("900.00")
+        );
+        InvalidBookingDataException planEx = assertThrows(
+                InvalidBookingDataException.class,
+                () -> validator.validateAndResolveInsurance(
+                        missingPlan, List.of(hotel, missingPlan), twoPassengers
+                )
+        );
+        assertTrue(planEx.getMessage().contains("Insurance plan"));
+    }
+
+    @Test
+    void shouldRejectFlightDatesOnNonFlightAndInsuranceFieldsOnNonInsurance() {
+        CreateBookingStepRequest hotelWithFlightDates = new CreateBookingStepRequest(
+                BookingType.HOTEL,
+                UUID.randomUUID(),
+                new BigDecimal("10000.00"),
+                1, "2026-12-10", "2026-12-15",
+                List.of(new HotelRoomRequest("Стандарт", "Базовый", new BigDecimal("10000.00"))),
+                "2026-12-10", null, null, null
+        );
+        assertThrows(InvalidBookingDataException.class, () -> validator.validateBookingStep(hotelWithFlightDates));
+
+        CreateBookingStepRequest flightWithInsurancePlan = new CreateBookingStepRequest(
+                BookingType.FLIGHT,
+                UUID.randomUUID(),
+                new BigDecimal("10000.00"),
+                null, null, null, null,
+                null, null, "BASIC", null
+        );
+        assertThrows(InvalidBookingDataException.class, () -> validator.validateBookingStep(flightWithInsurancePlan));
+    }
+
     private CreateBookingStepRequest validHotelStep(UUID hotelId, BigDecimal price) {
         return new CreateBookingStepRequest(
                 BookingType.HOTEL,

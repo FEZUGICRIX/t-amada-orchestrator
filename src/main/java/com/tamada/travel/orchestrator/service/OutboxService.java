@@ -37,6 +37,7 @@ public class OutboxService {
     public static final String AGGREGATE_TYPE_COMPOSITE_ORDER = "COMPOSITE_ORDER";
     public static final String EVENT_ORDER_CREATED = "ORDER_CREATED";
     public static final String EVENT_ORDER_PROCESSING = "ORDER_PROCESSING";
+    public static final String EVENT_ORDER_AWAITING_USER_CONFIRMATION = "ORDER_AWAITING_USER_CONFIRMATION";
     public static final String EVENT_ORDER_COMPLETED = "ORDER_COMPLETED";
     public static final String EVENT_ORDER_CANCELLED = "ORDER_CANCELLED";
     public static final String EVENT_ORDER_FAILED = "ORDER_FAILED";
@@ -153,6 +154,11 @@ public class OutboxService {
     @Transactional
     public OutboxMessage saveOrderProcessingEvent(CompositeOrder order) {
         return saveOrderLifecycleEvent(order, EVENT_ORDER_PROCESSING);
+    }
+
+    @Transactional
+    public OutboxMessage saveOrderAwaitingConfirmationEvent(CompositeOrder order) {
+        return saveOrderLifecycleEvent(order, EVENT_ORDER_AWAITING_USER_CONFIRMATION);
     }
 
     @Transactional
@@ -290,7 +296,12 @@ public class OutboxService {
                             roomsCount,
                             checkIn,
                             checkOut,
-                            roomPayloads);
+                            roomPayloads,
+                            step.getType() == com.tamada.travel.orchestrator.model.BookingType.FLIGHT ? step.getDepartureDate() : null,
+                            step.getType() == com.tamada.travel.orchestrator.model.BookingType.FLIGHT ? step.getArrivalDate() : null,
+                            step.getType() == com.tamada.travel.orchestrator.model.BookingType.INSURANCE ? step.getInsurancePlan() : null,
+                            step.getType() == com.tamada.travel.orchestrator.model.BookingType.INSURANCE ? step.getDurationDays() : null,
+                            step.getProposedPrice());
                 })
                 .toList();
 

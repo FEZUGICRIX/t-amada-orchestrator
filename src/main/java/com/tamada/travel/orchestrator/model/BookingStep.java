@@ -61,6 +61,25 @@ public class BookingStep {
     @Column(name = "check_out", length = 30)
     private String checkOut;
 
+    @Column(name = "departure_date", length = 30)
+    private String departureDate;
+
+    @Column(name = "arrival_date", length = 30)
+    private String arrivalDate;
+
+    @Enumerated(EnumType.STRING)
+    @Column(name = "insurance_plan", length = 30)
+    private InsurancePlan insurancePlan;
+
+    @Column(name = "duration_days")
+    private Integer durationDays;
+
+    @Column(name = "proposed_price", precision = 12, scale = 2)
+    private BigDecimal proposedPrice;
+
+    @Column(name = "previous_price", precision = 12, scale = 2)
+    private BigDecimal previousPrice;
+
     @OneToMany(mappedBy = "bookingStep", cascade = CascadeType.ALL, orphanRemoval = true)
     @OrderBy("createdAt ASC, id ASC")
     private List<HotelRoom> rooms = new ArrayList<>();
@@ -124,6 +143,41 @@ public class BookingStep {
         }
         this.checkIn = normalizedIn;
         this.checkOut = normalizedOut;
+    }
+
+    public void setFlightDates(String departureDate, String arrivalDate) {
+        String normalizedDep = normalizeOptional(departureDate);
+        String normalizedArr = normalizeOptional(arrivalDate);
+        if ((normalizedDep != null || normalizedArr != null) && this.type != BookingType.FLIGHT) {
+            throw new InvalidBookingDataException("Flight dates can only be set for FLIGHT booking step");
+        }
+        this.departureDate = normalizedDep;
+        this.arrivalDate = normalizedArr;
+    }
+
+    public void setInsuranceDetails(InsurancePlan insurancePlan, Integer durationDays) {
+        if ((insurancePlan != null || durationDays != null) && this.type != BookingType.INSURANCE) {
+            throw new InvalidBookingDataException("Insurance details can only be set for INSURANCE booking step");
+        }
+        if (durationDays != null && durationDays < 1) {
+            throw new InvalidBookingDataException("Insurance durationDays must be at least 1");
+        }
+        this.insurancePlan = insurancePlan;
+        this.durationDays = durationDays;
+    }
+
+    public void updateInsurancePricing(Integer durationDays, BigDecimal price) {
+        if (this.type != BookingType.INSURANCE) {
+            throw new InvalidBookingDataException("Insurance pricing can only be updated for INSURANCE booking step");
+        }
+        if (durationDays != null && durationDays < 1) {
+            throw new InvalidBookingDataException("Insurance durationDays must be at least 1");
+        }
+        if (price == null || price.compareTo(BigDecimal.ZERO) < 0) {
+            throw new InvalidBookingDataException("Step price must not be negative");
+        }
+        this.durationDays = durationDays;
+        this.price = price.setScale(2, RoundingMode.HALF_UP);
     }
 
     public void addRoom(String category, String tariff, BigDecimal roomPrice, String stayConditions) {
@@ -225,7 +279,47 @@ public class BookingStep {
         }
 
         this.externalId = externalId;
+        this.proposedPrice = null;
         this.status = BookingStatus.CONFIRMED;
+    }
+
+    /**
+     * Переводит шаг в ожидание подтверждения пользователем при изменении цены поставщиком.
+     */
+    public void awaitPriceConfirmation(String externalId, BigDecimal actualPrice) {
+        if (status != BookingStatus.PROCESSING) {
+            throw new InvalidStateTransitionException(
+                    "Cannot await price confirmation from status " + status
+            );
+        }
+        if (actualPrice == null || actualPrice.compareTo(BigDecimal.ZERO) < 0) {
+            throw new InvalidBookingDataException("Supplier price must not be null or negative");
+        }
+        if (externalId != null && !externalId.isBlank()) {
+            this.externalId = externalId;
+        }
+        this.proposedPrice = actualPrice.setScale(2, RoundingMode.HALF_UP);
+        this.status = BookingStatus.AWAITING_PRICE_CONFIRMATION;
+    }
+
+    /**
+     * Подтверждает изменение цены поставщиком по согласию пользователя.
+     */
+    public void confirmPriceChange() {
+        if (status != BookingStatus.AWAITING_PRICE_CONFIRMATION) {
+            throw new InvalidStateTransitionException(
+                    "Cannot confirm price change from status " + status
+            );
+        }
+        if (proposedPrice == null) {
+            throw new InvalidBookingDataException("Proposed price is missing for step " + id);
+        }
+        this.previousPrice = this.price;
+        this.price = this.proposedPrice.setScale(2, RoundingMode.HALF_UP);
+        this.proposedPrice = null;
+        this.status = (this.externalId != null && !this.externalId.isBlank())
+                ? BookingStatus.CONFIRMED
+                : BookingStatus.PENDING;
     }
 
     public void fail() {
@@ -251,7 +345,9 @@ public class BookingStep {
     }
 
     public void startCancelling(String reason) {
-        if (status != BookingStatus.CONFIRMED && status != BookingStatus.CANCELLING) {
+        if (status != BookingStatus.CONFIRMED
+                && status != BookingStatus.AWAITING_PRICE_CONFIRMATION
+                && status != BookingStatus.CANCELLING) {
             throw new InvalidStateTransitionException(
                     "Cannot start cancellation from status " + status
             );
@@ -261,6 +357,35 @@ public class BookingStep {
         if (reason != null && !reason.isBlank()) {
             this.cancellationReason = reason;
         }
+    }
+
+    public void cancelPendingOrFailed(String reason, String userMessage) {
+        if (status != BookingStatus.PENDING
+                && status != BookingStatus.FAILED
+                && status != BookingStatus.AWAITING_PRICE_CONFIRMATION) {
+            throw new InvalidStateTransitionException(
+                    "Cannot directly cancel booking step from status " + status
+            );
+        }
+        this.status = BookingStatus.CANCELLED;
+        this.proposedPrice = null;
+        if (reason != null && !reason.isBlank()) {
+            this.cancellationReason = reason;
+        }
+        if (userMessage != null && !userMessage.isBlank()) {
+            this.userMessage = userMessage;
+        }
+    }
+
+    public boolean isActiveForPricing() {
+        return status != BookingStatus.CANCELLED && status != BookingStatus.CANCELLING;
+    }
+
+    public BigDecimal effectivePriceForProposedTotal() {
+        if (status == BookingStatus.AWAITING_PRICE_CONFIRMATION && proposedPrice != null) {
+            return proposedPrice;
+        }
+        return price != null ? price : BigDecimal.ZERO;
     }
 
     public void cancel() {
@@ -303,6 +428,7 @@ public class BookingStep {
 
     public void replace(UUID newResourceId, BigDecimal newPrice, String checkIn, String checkOut) {
         if (status == BookingStatus.CONFIRMED
+                || status == BookingStatus.AWAITING_PRICE_CONFIRMATION
                 || status == BookingStatus.PROCESSING
                 || status == BookingStatus.CANCELLING) {
             throw new InvalidStateTransitionException(
@@ -320,12 +446,18 @@ public class BookingStep {
                 : BigDecimal.ZERO.setScale(2, RoundingMode.HALF_UP);
         this.status = BookingStatus.PENDING;
         this.externalId = null;
+        this.proposedPrice = null;
+        this.previousPrice = null;
         this.errorCode = null;
         this.errorMessage = null;
         this.userMessage = null;
         this.errorDetails = null;
         this.cancellationReason = null;
         this.rooms.clear();
+        this.departureDate = null;
+        this.arrivalDate = null;
+        this.insurancePlan = null;
+        this.durationDays = null;
         setStayDates(checkIn, checkOut);
     }
 

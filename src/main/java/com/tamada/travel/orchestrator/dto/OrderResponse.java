@@ -35,6 +35,15 @@ public record OrderResponse(
         @Schema(description = "Итоговая стоимость заказа с учётом сервисного сбора", example = "10067.00")
         BigDecimal totalPrice,
 
+        @Schema(description = "Предлагаемая базовая стоимость при изменении цены поставщиком")
+        BigDecimal proposedBasePrice,
+
+        @Schema(description = "Предлагаемый сервисный сбор (0.67%) при изменении цены поставщиком")
+        BigDecimal proposedServiceFee,
+
+        @Schema(description = "Предлагаемая итоговая стоимость при изменении цены поставщиком")
+        BigDecimal proposedTotalPrice,
+
         @Schema(description = "Список шагов бронирования заказа")
         List<BookingStepResponse> bookingSteps,
 
@@ -108,12 +117,50 @@ public record OrderResponse(
                 basePrice,
                 serviceFee,
                 totalPrice,
+                null,
+                null,
+                null,
                 bookingSteps,
                 passengers,
                 customerContact,
                 null,
                 null,
                 List.of()
+        );
+    }
+
+    public OrderResponse(
+            UUID id,
+            OrderStatus status,
+            Instant createdAt,
+            Instant updatedAt,
+            BigDecimal basePrice,
+            BigDecimal serviceFee,
+            BigDecimal totalPrice,
+            List<BookingStepResponse> bookingSteps,
+            List<PassengerResponse> passengers,
+            CustomerContactResponse customerContact,
+            String failureReason,
+            String userMessage,
+            List<OrderOperationHistoryResponse> operationHistory
+    ) {
+        this(
+                id,
+                status,
+                createdAt,
+                updatedAt,
+                basePrice,
+                serviceFee,
+                totalPrice,
+                null,
+                null,
+                null,
+                bookingSteps,
+                passengers,
+                customerContact,
+                failureReason,
+                userMessage,
+                operationHistory
         );
     }
 }

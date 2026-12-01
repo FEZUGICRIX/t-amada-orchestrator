@@ -12,12 +12,14 @@ import com.tamada.travel.orchestrator.model.BookingType;
 import com.tamada.travel.orchestrator.model.CompositeOrder;
 import com.tamada.travel.orchestrator.model.CustomerContact;
 import com.tamada.travel.orchestrator.model.OrderOperationHistory;
+import com.tamada.travel.orchestrator.model.OrderStatus;
 import com.tamada.travel.orchestrator.model.Passenger;
 import org.hibernate.Hibernate;
 import org.springframework.stereotype.Component;
 import tools.jackson.core.JacksonException;
 import tools.jackson.databind.json.JsonMapper;
 
+import java.math.BigDecimal;
 import java.util.List;
 
 /**
@@ -53,6 +55,18 @@ public class OrderMapper {
                 ? order.getOperationHistory().stream().map(this::toOperationHistoryResponse).toList()
                 : List.of();
 
+        BigDecimal proposedBasePrice = null;
+        BigDecimal proposedServiceFee = null;
+        BigDecimal proposedTotalPrice = null;
+        if (order.getStatus() == OrderStatus.AWAITING_USER_CONFIRMATION
+                && order.getBookingSteps() != null
+                && Hibernate.isInitialized(order.getBookingSteps())) {
+            CompositeOrder.PricingSummary proposed = order.calculateProposedPricing();
+            proposedBasePrice = proposed.basePrice();
+            proposedServiceFee = proposed.serviceFee();
+            proposedTotalPrice = proposed.totalPrice();
+        }
+
         return new OrderResponse(
                 order.getId(),
                 order.getStatus(),
@@ -61,6 +75,9 @@ public class OrderMapper {
                 order.getBasePrice(),
                 order.getServiceFee(),
                 order.getTotalPrice(),
+                proposedBasePrice,
+                proposedServiceFee,
+                proposedTotalPrice,
                 steps,
                 passengers,
                 contactResponse,
@@ -121,7 +138,13 @@ public class OrderMapper {
                 step.getErrorMessage(),
                 step.getUserMessage(),
                 step.getCancellationReason(),
-                errorDetails
+                errorDetails,
+                step.getType() == BookingType.FLIGHT ? step.getDepartureDate() : null,
+                step.getType() == BookingType.FLIGHT ? step.getArrivalDate() : null,
+                step.getType() == BookingType.INSURANCE ? step.getInsurancePlan() : null,
+                step.getType() == BookingType.INSURANCE ? step.getDurationDays() : null,
+                step.getProposedPrice(),
+                step.getPreviousPrice()
         );
     }
 

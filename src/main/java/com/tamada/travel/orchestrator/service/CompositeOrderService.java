@@ -94,10 +94,25 @@ public class CompositeOrderService {
         CompositeOrder order = CompositeOrder.create();
 
         for (var booking : request.bookings()) {
-            BigDecimal price = resolveStepPrice(booking);
+            BigDecimal price;
+            OrderValidator.InsurancePricingResult insuranceResult = null;
+            if (booking.type() == BookingType.INSURANCE) {
+                insuranceResult = validator.validateAndResolveInsurance(
+                        booking,
+                        request.bookings(),
+                        request.passengers()
+                );
+                price = insuranceResult.expectedPrice();
+            } else {
+                price = resolveStepPrice(booking);
+            }
 
             var step = order.addBookingStep(booking.type(), booking.resourceId(), price);
-            if (booking.type() == BookingType.HOTEL) {
+            if (booking.type() == BookingType.FLIGHT) {
+                step.setFlightDates(booking.departureDate(), booking.arrivalDate());
+            } else if (booking.type() == BookingType.INSURANCE && insuranceResult != null) {
+                step.setInsuranceDetails(insuranceResult.plan(), insuranceResult.durationDays());
+            } else if (booking.type() == BookingType.HOTEL) {
                 step.setStayDates(booking.checkIn(), booking.checkOut());
                 if (booking.rooms() != null && !booking.rooms().isEmpty()) {
                     for (var roomReq : booking.rooms()) {
@@ -114,10 +129,10 @@ public class CompositeOrderService {
                         );
                     }
                     step.recalculatePriceFromRooms();
-                    order.recalculatePricing();
                 }
             }
         }
+        order.recalculatePricing();
 
         if (request.passengers() != null) {
             for (var p : request.passengers()) {
@@ -290,6 +305,31 @@ public class CompositeOrderService {
         return orderMapper.toResponse(order);
     }
 
+    public OrderResponse confirmPriceChange(UUID id) {
+        CompositeOrder order = orchestrationService.confirmPriceAndResume(id);
+        return orderMapper.toResponse(order);
+    }
+
+    public OrderResponse confirmPriceChangeAsync(UUID id) {
+        CompositeOrder order = orchestrationService.preparePriceConfirmationAsync(id);
+        if (sseService != null) {
+            sseService.publishOrderStatus(id, OrderStatus.PROCESSING);
+        }
+        CompletableFuture.runAsync(() -> {
+            try {
+                orchestrationService.recover(id);
+            } catch (Exception e) {
+                log.error("Async saga resume after price confirmation failed for order id={}: {}", id, e.getMessage(), e);
+            }
+        }, sagaTaskExecutor);
+        return orderMapper.toResponse(order);
+    }
+
+    public OrderResponse rejectPriceChange(UUID id) {
+        CompositeOrder order = orchestrationService.rejectPriceChanges(id);
+        return orderMapper.toResponse(order);
+    }
+
     public OrderResponse modifyStep(UUID orderId, UUID stepId, BookingType type, CreateBookingStepRequest request) {
         if (request == null) {
             throw new InvalidBookingDataException("Step request must not be null");
@@ -328,7 +368,10 @@ public class CompositeOrderService {
             boolean isHotel = step.getType() == BookingType.HOTEL;
             final UUID targetStepId = step.getId();
 
-            if (step.getStatus() == BookingStatus.CONFIRMED && compensator != null) {
+            if ((step.getStatus() == BookingStatus.CONFIRMED
+                    || (step.getStatus() == BookingStatus.AWAITING_PRICE_CONFIRMATION
+                    && step.getExternalId() != null && !step.getExternalId().isBlank()))
+                    && compensator != null) {
                 String compReason = isHotel ? "Замена отеля на альтернативный" : "Модификация шага бронирования";
                 String compUserMsg = isHotel
                         ? "Бронирование отеля отменено пользователем для выбора альтернативного отеля."
@@ -348,7 +391,16 @@ public class CompositeOrderService {
         BookingStep step = order.findBookingStep(targetStepId)
                 .orElseThrow(() -> new InvalidStateTransitionException("Booking step not found: " + targetStepId));
 
-        BigDecimal price = resolveStepPrice(request);
+        BigDecimal price;
+        OrderValidator.InsurancePricingResult insuranceResult = null;
+        if (step.getType() == BookingType.INSURANCE) {
+            Integer tripDuration = validator.calculateTripDurationDaysFromSteps(order.getBookingSteps());
+            int passengersCount = order.getPassengers() != null ? order.getPassengers().size() : 0;
+            insuranceResult = validator.validateAndResolveInsurance(request, tripDuration, passengersCount);
+            price = insuranceResult.expectedPrice();
+        } else {
+            price = resolveStepPrice(request);
+        }
 
         order.replaceBookingStep(
                 step.getId(),
@@ -358,6 +410,17 @@ public class CompositeOrderService {
                 request.checkOut(),
                 request.rooms()
         );
+        if (step.getType() == BookingType.FLIGHT) {
+            step.setFlightDates(request.departureDate(), request.arrivalDate());
+        } else if (step.getType() == BookingType.INSURANCE && insuranceResult != null) {
+            step.setInsuranceDetails(insuranceResult.plan(), insuranceResult.durationDays());
+        }
+
+        if (step.getType() == BookingType.FLIGHT || step.getType() == BookingType.HOTEL) {
+            recalculatePendingInsuranceIfPresent(order);
+        }
+        order.refreshStatusAfterStepResolution();
+        order.recalculatePricing();
 
         String auditOp = isHotel ? "HOTEL_REPLACED" : "STEP_MODIFIED";
         String auditDesc = isHotel
@@ -449,7 +512,9 @@ public class CompositeOrderService {
             BookingStep step = order.findBookingStep(stepId)
                     .orElseThrow(() -> new InvalidStateTransitionException("Booking step not found: " + stepId));
 
-            if (step.getStatus() == BookingStatus.CONFIRMED && compensator != null) {
+            if ((step.getStatus() == BookingStatus.CONFIRMED
+                    || step.getStatus() == BookingStatus.AWAITING_PRICE_CONFIRMATION)
+                    && compensator != null) {
                 compensator.compensateSingleStep(
                         orderId,
                         step.getId(),
@@ -459,9 +524,14 @@ public class CompositeOrderService {
                 // Перечитываем актуальное состояние заказа из БД вместо повторного сохранения устаревшего detached entity
                 CompositeOrder refreshed = repository.findById(orderId)
                         .orElseThrow(() -> new OrderNotFoundException(orderId));
+                if (needsPostStepCancelSync(refreshed, step.getType())) {
+                    return syncOrderAfterStepCancellation(orderId, step.getType());
+                }
                 initializeAssociations(refreshed);
                 return orderMapper.toResponse(refreshed);
-            } else if (step.getStatus() == BookingStatus.PENDING || step.getStatus() == BookingStatus.FAILED) {
+            } else if (step.getStatus() == BookingStatus.PENDING
+                    || step.getStatus() == BookingStatus.FAILED
+                    || step.getStatus() == BookingStatus.AWAITING_PRICE_CONFIRMATION) {
                 return applyCancelSkippedStep(orderId, stepId);
             } else {
                 throw new InvalidStateTransitionException("Cannot cancel step in status " + step.getStatus());
@@ -476,7 +546,12 @@ public class CompositeOrderService {
         BookingStep step = order.findBookingStep(stepId)
                 .orElseThrow(() -> new InvalidStateTransitionException("Booking step not found: " + stepId));
 
-        step.markSkipped("Отменено пользователем", "Услуга отменена пользователем.");
+        step.cancelPendingOrFailed("Отменено пользователем", "Услуга отменена пользователем.");
+        if (step.getType() == BookingType.FLIGHT || step.getType() == BookingType.HOTEL) {
+            recalculatePendingInsuranceIfPresent(order);
+        }
+        order.recalculatePricing();
+        order.refreshStatusAfterStepResolution();
         order.recordOperation(
                 step,
                 step.getType(),
@@ -493,6 +568,50 @@ public class CompositeOrderService {
         CompositeOrder saved = repository.save(order);
         initializeAssociations(saved);
         return orderMapper.toResponse(saved);
+    }
+
+    @Transactional
+    protected OrderResponse syncOrderAfterStepCancellation(UUID orderId, BookingType cancelledStepType) {
+        CompositeOrder order = repository.findById(orderId)
+                .orElseThrow(() -> new OrderNotFoundException(orderId));
+        if (cancelledStepType == BookingType.FLIGHT || cancelledStepType == BookingType.HOTEL) {
+            recalculatePendingInsuranceIfPresent(order);
+        }
+        order.recalculatePricing();
+        order.refreshStatusAfterStepResolution();
+        CompositeOrder saved = repository.save(order);
+        initializeAssociations(saved);
+        return orderMapper.toResponse(saved);
+    }
+
+    private boolean needsPostStepCancelSync(CompositeOrder order, BookingType cancelledStepType) {
+        if (order.getStatus() == OrderStatus.AWAITING_USER_CONFIRMATION
+                && !order.hasStepsAwaitingPriceConfirmation()) {
+            return true;
+        }
+        if (cancelledStepType == BookingType.FLIGHT || cancelledStepType == BookingType.HOTEL) {
+            return order.getBookingSteps().stream()
+                    .anyMatch(s -> s.getType() == BookingType.INSURANCE
+                            && s.getStatus() == BookingStatus.PENDING
+                            && s.getInsurancePlan() != null);
+        }
+        return false;
+    }
+
+    private void recalculatePendingInsuranceIfPresent(CompositeOrder order) {
+        order.getBookingSteps().stream()
+                .filter(s -> s.getType() == BookingType.INSURANCE
+                        && s.getStatus() == BookingStatus.PENDING
+                        && s.getInsurancePlan() != null)
+                .findFirst()
+                .ifPresent(insuranceStep -> {
+                    Integer newDuration = validator.calculateTripDurationDaysFromSteps(order.getBookingSteps());
+                    int passengersCount = order.getPassengers() != null ? order.getPassengers().size() : 0;
+                    if (newDuration != null && passengersCount > 0) {
+                        BigDecimal newPrice = insuranceStep.getInsurancePlan().calculatePrice(newDuration, passengersCount);
+                        insuranceStep.updateInsurancePricing(newDuration, newPrice);
+                    }
+                });
     }
 
     private <T> T withLock(UUID orderId, Supplier<T> action) {

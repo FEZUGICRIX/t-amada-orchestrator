@@ -994,4 +994,40 @@ class CompositeOrderControllerTest {
                 .andExpect(status().isBadRequest())
                 .andExpect(jsonPath("$.status").value(400));
     }
+
+    @Test
+    void shouldConfirmAndRejectPriceChangeViaController() throws Exception {
+        UUID orderId = UUID.randomUUID();
+        OrderResponse confirmedResponse = new OrderResponse(
+                orderId,
+                OrderStatus.COMPLETED,
+                Instant.parse("2026-10-03T10:00:00Z"),
+                Instant.parse("2026-10-03T10:05:00Z"),
+                new BigDecimal("21000.00"),
+                new BigDecimal("140.70"),
+                new BigDecimal("21140.70"),
+                List.of(),
+                List.of(),
+                null
+        );
+        when(service.confirmPriceChange(orderId)).thenReturn(confirmedResponse);
+
+        mockMvc.perform(post("/api/v1/orders/{id}/confirm-price", orderId))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.status").value("COMPLETED"))
+                .andExpect(jsonPath("$.totalPrice").value(21140.70));
+
+        OrderResponse rejectedResponse = new OrderResponse(
+                orderId,
+                OrderStatus.CANCELLED,
+                Instant.parse("2026-10-03T10:00:00Z"),
+                Instant.parse("2026-10-03T10:06:00Z"),
+                List.of()
+        );
+        when(service.rejectPriceChange(orderId)).thenReturn(rejectedResponse);
+
+        mockMvc.perform(post("/api/v1/orders/{id}/reject-price", orderId))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.status").value("CANCELLED"));
+    }
 }

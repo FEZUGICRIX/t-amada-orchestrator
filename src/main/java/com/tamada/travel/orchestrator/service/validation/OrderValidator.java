@@ -4,14 +4,21 @@ import com.tamada.travel.orchestrator.dto.CreateBookingStepRequest;
 import com.tamada.travel.orchestrator.dto.HotelRoomRequest;
 import com.tamada.travel.orchestrator.dto.PassengerRequest;
 import com.tamada.travel.orchestrator.exception.InvalidBookingDataException;
+import com.tamada.travel.orchestrator.model.BookingStep;
 import com.tamada.travel.orchestrator.model.BookingType;
+import com.tamada.travel.orchestrator.model.InsurancePlan;
 import com.tamada.travel.orchestrator.model.PassengerType;
 import org.springframework.stereotype.Component;
 
 import java.math.BigDecimal;
+import java.math.RoundingMode;
 import java.time.LocalDate;
+import java.time.LocalDateTime;
+import java.time.OffsetDateTime;
 import java.time.format.DateTimeFormatter;
 import java.time.format.DateTimeParseException;
+import java.time.temporal.ChronoUnit;
+import java.util.ArrayList;
 import java.util.List;
 import java.util.UUID;
 import java.util.regex.Pattern;
@@ -118,6 +125,147 @@ public class OrderValidator {
         } else {
             validateHotelBooking(booking);
         }
+
+        if (booking.type() != BookingType.FLIGHT) {
+            if (hasText(booking.departureDate()) || hasText(booking.arrivalDate())) {
+                throw new InvalidBookingDataException("Departure and arrival dates can only be specified for FLIGHT bookings");
+            }
+        } else {
+            validateFlightDates(booking.departureDate(), booking.arrivalDate());
+        }
+
+        if (booking.type() != BookingType.INSURANCE) {
+            if (hasText(booking.insurancePlan()) || booking.durationDays() != null) {
+                throw new InvalidBookingDataException("Insurance plan and durationDays can only be specified for INSURANCE bookings");
+            }
+        } else {
+            if (hasText(booking.insurancePlan())) {
+                InsurancePlan.fromString(booking.insurancePlan());
+            }
+            if (booking.durationDays() != null && booking.durationDays() < 1) {
+                throw new InvalidBookingDataException("Insurance durationDays must be positive");
+            }
+        }
+    }
+
+    /**
+     * Валидирует шаг страхования по суточной формуле {@code price = dailyRate * durationDays * passengersCount}
+     * на основе дат перелётов/проживания в заказе.
+     */
+    public InsurancePricingResult validateAndResolveInsurance(
+            CreateBookingStepRequest insuranceStep,
+            List<CreateBookingStepRequest> allBookings,
+            List<PassengerRequest> passengers
+    ) {
+        if (insuranceStep == null || insuranceStep.type() != BookingType.INSURANCE) {
+            return null;
+        }
+        Integer durationDays = calculateTripDurationDaysFromRequests(allBookings);
+        int passengersCount = passengers != null ? passengers.size() : 0;
+        return validateAndResolveInsurance(insuranceStep, durationDays, passengersCount);
+    }
+
+    public InsurancePricingResult validateAndResolveInsurance(
+            CreateBookingStepRequest insuranceStep,
+            Integer tripDurationDays,
+            int passengersCount
+    ) {
+        if (insuranceStep == null || insuranceStep.type() != BookingType.INSURANCE) {
+            return null;
+        }
+
+        boolean hasPlan = hasText(insuranceStep.insurancePlan());
+        boolean hasDuration = insuranceStep.durationDays() != null;
+        boolean hasPositivePrice = insuranceStep.price() != null
+                && insuranceStep.price().compareTo(BigDecimal.ZERO) > 0;
+
+        if (!hasPlan && !hasDuration && !hasPositivePrice) {
+            return new InsurancePricingResult(
+                    null,
+                    null,
+                    insuranceStep.price() != null
+                            ? insuranceStep.price().setScale(2, RoundingMode.HALF_UP)
+                            : BigDecimal.ZERO.setScale(2, RoundingMode.HALF_UP)
+            );
+        }
+
+        if (!hasPlan) {
+            throw new InvalidBookingDataException("Insurance plan (BASIC or EXTENDED) is required for INSURANCE booking");
+        }
+        InsurancePlan plan = InsurancePlan.fromString(insuranceStep.insurancePlan());
+
+        if (passengersCount < 1) {
+            throw new InvalidBookingDataException("At least one passenger is required to calculate INSURANCE price");
+        }
+        if (tripDurationDays == null) {
+            throw new InvalidBookingDataException(
+                    "Flight or hotel dates are required to calculate trip duration for INSURANCE"
+            );
+        }
+        if (insuranceStep.durationDays() != null && !insuranceStep.durationDays().equals(tripDurationDays)) {
+            throw new InvalidBookingDataException(
+                    "Insurance durationDays (" + insuranceStep.durationDays()
+                            + ") does not match calculated trip duration (" + tripDurationDays + " days)"
+            );
+        }
+
+        BigDecimal expectedPrice = plan.calculatePrice(tripDurationDays, passengersCount);
+        if (insuranceStep.price() != null && insuranceStep.price().compareTo(expectedPrice) != 0) {
+            throw new InvalidBookingDataException(
+                    "Insurance step price (" + insuranceStep.price() + ") does not match expected price ("
+                            + expectedPrice + ") for plan " + plan + " (" + plan.getDailyRate()
+                            + " * " + tripDurationDays + " days * " + passengersCount + " passengers)"
+            );
+        }
+
+        return new InsurancePricingResult(plan, tripDurationDays, expectedPrice);
+    }
+
+    public Integer calculateTripDurationDaysFromRequests(List<CreateBookingStepRequest> bookings) {
+        if (bookings == null || bookings.isEmpty()) {
+            return null;
+        }
+        List<LocalDate> dates = new ArrayList<>();
+        for (CreateBookingStepRequest booking : bookings) {
+            if (booking == null) {
+                continue;
+            }
+            if (booking.type() == BookingType.FLIGHT) {
+                addParsedDate(dates, booking.departureDate(), "departureDate");
+                addParsedDate(dates, booking.arrivalDate(), "arrivalDate");
+            } else if (booking.type() == BookingType.HOTEL) {
+                addParsedDate(dates, booking.checkIn(), "checkIn");
+                addParsedDate(dates, booking.checkOut(), "checkOut");
+            }
+        }
+        return computeDurationDays(dates);
+    }
+
+    public Integer calculateTripDurationDaysFromSteps(List<BookingStep> steps) {
+        if (steps == null || steps.isEmpty()) {
+            return null;
+        }
+        List<LocalDate> dates = new ArrayList<>();
+        for (BookingStep step : steps) {
+            if (step == null || !step.isActiveForPricing()) {
+                continue;
+            }
+            if (step.getType() == BookingType.FLIGHT) {
+                addParsedDate(dates, step.getDepartureDate(), "departureDate");
+                addParsedDate(dates, step.getArrivalDate(), "arrivalDate");
+            } else if (step.getType() == BookingType.HOTEL) {
+                addParsedDate(dates, step.getCheckIn(), "checkIn");
+                addParsedDate(dates, step.getCheckOut(), "checkOut");
+            }
+        }
+        return computeDurationDays(dates);
+    }
+
+    public record InsurancePricingResult(
+            InsurancePlan plan,
+            Integer durationDays,
+            BigDecimal expectedPrice
+    ) {
     }
 
     public void validateHotelReplacement(
@@ -202,6 +350,45 @@ public class OrderValidator {
 
         if (!checkOutDate.isAfter(checkInDate)) {
             throw new InvalidBookingDataException("checkOut must be after checkIn");
+        }
+    }
+
+    private void validateFlightDates(String departureDate, String arrivalDate) {
+        LocalDate dep = hasText(departureDate) ? parseFlexibleDate(departureDate.trim(), "departureDate") : null;
+        LocalDate arr = hasText(arrivalDate) ? parseFlexibleDate(arrivalDate.trim(), "arrivalDate") : null;
+        if (dep != null && arr != null && arr.isBefore(dep)) {
+            throw new InvalidBookingDataException("arrivalDate must not be before departureDate");
+        }
+    }
+
+    private void addParsedDate(List<LocalDate> dates, String raw, String fieldName) {
+        if (hasText(raw)) {
+            dates.add(parseFlexibleDate(raw.trim(), fieldName));
+        }
+    }
+
+    private Integer computeDurationDays(List<LocalDate> dates) {
+        if (dates.isEmpty()) {
+            return null;
+        }
+        LocalDate earliest = dates.stream().min(LocalDate::compareTo).orElseThrow();
+        LocalDate latest = dates.stream().max(LocalDate::compareTo).orElseThrow();
+        long days = ChronoUnit.DAYS.between(earliest, latest);
+        return (int) Math.max(1L, days);
+    }
+
+    private LocalDate parseFlexibleDate(String value, String fieldName) {
+        if (ISO_DATE_PATTERN.matcher(value).matches()) {
+            return parseIsoDate(value, fieldName);
+        }
+        try {
+            return OffsetDateTime.parse(value, DateTimeFormatter.ISO_OFFSET_DATE_TIME).toLocalDate();
+        } catch (DateTimeParseException ignored) {
+        }
+        try {
+            return LocalDateTime.parse(value, DateTimeFormatter.ISO_LOCAL_DATE_TIME).toLocalDate();
+        } catch (DateTimeParseException ex) {
+            throw new InvalidBookingDataException(fieldName + " must be a valid YYYY-MM-DD or ISO-8601 date");
         }
     }
 

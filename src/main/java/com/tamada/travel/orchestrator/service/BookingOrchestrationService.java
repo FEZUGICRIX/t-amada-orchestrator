@@ -24,6 +24,7 @@ import org.springframework.beans.factory.annotation.Qualifier;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.support.TransactionTemplate;
 
+import java.math.BigDecimal;
 import java.time.Duration;
 import java.time.Instant;
 import java.util.ArrayList;
@@ -133,6 +134,101 @@ public class BookingOrchestrationService {
         ));
     }
 
+    public CompositeOrder confirmPriceAndResume(UUID orderId) {
+        return executionLock.executeWithLock(orderId, () -> {
+            inTransaction(() -> {
+                CompositeOrder order = findOrder(orderId);
+                order.confirmPriceChanges();
+                order.recordOperation(
+                        null,
+                        null,
+                        "PRICE_CHANGE_CONFIRMED",
+                        "CONFIRMED",
+                        null,
+                        null,
+                        null,
+                        "Пользователь подтвердил изменение цены поставщиком. Пересчитана стоимость заказа: "
+                                + order.getTotalPrice() + " (включая сервисный сбор " + order.getServiceFee() + ").",
+                        null,
+                        null
+                );
+                return true;
+            });
+            return executeSaga(orderId, false);
+        });
+    }
+
+    public CompositeOrder preparePriceConfirmationAsync(UUID orderId) {
+        return executionLock.executeWithLock(orderId, () -> inTransaction(() -> {
+            CompositeOrder order = findOrder(orderId);
+            order.confirmPriceChanges();
+            order.recordOperation(
+                    null,
+                    null,
+                    "PRICE_CHANGE_CONFIRMED",
+                    "CONFIRMED",
+                    null,
+                    null,
+                    null,
+                    "Пользователь подтвердил изменение цены поставщиком. Запуск продолжения саги (асинхронно).",
+                    null,
+                    null
+            );
+            order.startProcessing();
+            order.clearPendingStepsSkipInfo();
+            order.recordOperation(
+                    null,
+                    null,
+                    "ORDER_RESUMED",
+                    "PROCESSING",
+                    null,
+                    null,
+                    null,
+                    "Возобновление бронирования заказа после согласования цены (асинхронно).",
+                    null,
+                    null
+            );
+            initializeAssociations(order);
+            if (outboxService != null) {
+                outboxService.saveOrderProcessingEvent(order);
+            }
+            return order;
+        }));
+    }
+
+    public CompositeOrder rejectPriceChanges(UUID orderId) {
+        return executionLock.executeWithLock(orderId, () -> {
+            inTransaction(() -> {
+                CompositeOrder order = findOrder(orderId);
+                if (order.getStatus() != OrderStatus.AWAITING_USER_CONFIRMATION) {
+                    throw new InvalidStateTransitionException(
+                            "Cannot reject price changes from status " + order.getStatus()
+                    );
+                }
+                order.recordOperation(
+                        null,
+                        null,
+                        "PRICE_CHANGE_REJECTED",
+                        "CANCELLED",
+                        null,
+                        null,
+                        null,
+                        "Пользователь отклонил изменение цены поставщиком. Запуск отмены бронирований.",
+                        null,
+                        "Отклонено пользователем из-за изменения цены поставщиком"
+                );
+                return true;
+            });
+            return compensator.cancelConfirmedSteps(
+                    orderId,
+                    true,
+                    null,
+                    "Отклонено пользователем из-за изменения цены поставщиком",
+                    "Заказ отменен пользователем после изменения цены поставщиком."
+            );
+        });
+    }
+
     private CompositeOrder executeSaga(UUID orderId, boolean allowRecoveryFromProcessing) {
         boolean transitionedToProcessing = inTransaction(() -> {
             CompositeOrder order = findOrder(orderId);
@@ -169,6 +265,19 @@ public class BookingOrchestrationService {
                         null, null, "ORDER_RESUMED", "PROCESSING",
                         null, null, null,
                         "Возобновление бронирования заказа после модификации/замены услуг.", null, null
+                );
+                if (outboxService != null) {
+                    initializeAssociations(order);
+                    outboxService.saveOrderProcessingEvent(order);
+                }
+                return true;
+            } else if (currentStatus == OrderStatus.AWAITING_USER_CONFIRMATION) {
+                order.startProcessing();
+                order.clearPendingStepsSkipInfo();
+                order.recordOperation(
+                        null, null, "ORDER_RESUMED", "PROCESSING",
+                        null, null, null,
+                        "Возобновление бронирования заказа после согласования цены.", null, null
                 );
                 if (outboxService != null) {
                     initializeAssociations(order);
@@ -273,6 +382,12 @@ public class BookingOrchestrationService {
 
             if (result instanceof StepExecutionResult.Success success) {
                 recordStepConfirmed(orderId, step, success);
+            } else if (result instanceof StepExecutionResult.PriceChanged priceChanged) {
+                if (metrics != null) {
+                    metrics.incrementStepExecution(step.type(), BookingStatus.AWAITING_PRICE_CONFIRMATION);
+                }
+                handlePriceChanged(orderId, List.of(new StepPriceChange(step, priceChanged)));
+                return inTransaction(() -> initializeAssociations(findOrder(orderId)));
             } else if (result instanceof StepExecutionResult.Failure failure) {
                 if (metrics != null) {
                     metrics.incrementStepExecution(step.type(), BookingStatus.FAILED);
@@ -332,6 +447,7 @@ public class BookingOrchestrationService {
         CompletableFuture.allOf(futures.toArray(new CompletableFuture[0])).join();
 
         List<StepFailure> failures = new ArrayList<>();
+        List<StepPriceChange> priceChanges = new ArrayList<>();
 
         for (var future : futures) {
             StepBatchOutcome outcome = future.join();
@@ -340,6 +456,11 @@ public class BookingOrchestrationService {
 
             if (result instanceof StepExecutionResult.Success success) {
                 recordStepConfirmed(orderId, step, success);
+            } else if (result instanceof StepExecutionResult.PriceChanged priceChanged) {
+                if (metrics != null) {
+                    metrics.incrementStepExecution(step.type(), BookingStatus.AWAITING_PRICE_CONFIRMATION);
+                }
+                priceChanges.add(new StepPriceChange(step, priceChanged));
             } else if (result instanceof StepExecutionResult.Failure failure) {
                 if (metrics != null) {
                     metrics.incrementStepExecution(step.type(), BookingStatus.FAILED);
@@ -353,7 +474,105 @@ public class BookingOrchestrationService {
             return true;
         }
 
+        if (!priceChanges.isEmpty()) {
+            handlePriceChanged(orderId, priceChanges);
+            return true;
+        }
+
         return false;
+    }
+
+    private void handlePriceChanged(UUID orderId, List<StepPriceChange> priceChanges) {
+        PriceChangeSummary summary = inTransaction(() -> {
+            CompositeOrder order = findOrder(orderId);
+            StringBuilder reasonBuilder = new StringBuilder();
+            for (StepPriceChange change : priceChanges) {
+                BookingStep bookingStep = findBookingStep(order, change.step().bookingReference());
+                String serviceName = errorMessageResolver.formatServiceName(change.step().type());
+                BigDecimal oldPrice = change.result().expectedPrice();
+                BigDecimal newPrice = change.result().actualPrice();
+                String stepMessage = "Поставщик изменил стоимость услуги (" + serviceName + ") с "
+                        + oldPrice + " до " + newPrice + ". Требуется подтверждение пользователя.";
+                if (!reasonBuilder.isEmpty()) {
+                    reasonBuilder.append("; ");
+                }
+                reasonBuilder.append(change.step().type())
+                        .append(": ")
+                        .append(oldPrice)
+                        .append(" -> ")
+                        .append(newPrice);
+
+                order.recordOperation(
+                        bookingStep,
+                        change.step().type(),
+                        "PRICE_CHANGED",
+                        "AWAITING_PRICE_CONFIRMATION",
+                        200,
+                        null,
+                        "Supplier price changed: " + oldPrice + " -> " + newPrice,
+                        stepMessage,
+                        null,
+                        null
+                );
+            }
+
+            CompositeOrder.PricingSummary proposedPricing = order.calculateProposedPricing();
+            String orderReason = "Изменение цены поставщиком (" + reasonBuilder + ")";
+            String orderUserMessage = "Поставщик изменил стоимость одной или нескольких услуг. "
+                    + "Новая итоговая сумма с сервисным сбором: " + proposedPricing.totalPrice()
+                    + ". Подтвердите или отклоните изменение цены.";
+
+            order.awaitUserConfirmation(orderReason, orderUserMessage);
+            order.recordOperation(
+                    null,
+                    null,
+                    "ORDER_AWAITING_CONFIRMATION",
+                    OrderStatus.AWAITING_USER_CONFIRMATION.name(),
+                    null,
+                    null,
+                    orderReason,
+                    orderUserMessage,
+                    null,
+                    null
+            );
+
+            initializeAssociations(order);
+            if (outboxService != null) {
+                outboxService.saveOrderAwaitingConfirmationEvent(order);
+            }
+
+            return new PriceChangeSummary(
+                    order.getTotalPrice(),
+                    proposedPricing.totalPrice(),
+                    orderUserMessage
+            );
+        });
+
+        if (metrics != null) {
+            metrics.incrementOrderCounter(OrderStatus.AWAITING_USER_CONFIRMATION);
+        }
+
+        if (sseService != null) {
+            for (StepPriceChange change : priceChanges) {
+                String serviceName = errorMessageResolver.formatServiceName(change.step().type());
+                sseService.publishStepPriceChanged(
+                        orderId,
+                        change.step().bookingReference(),
+                        change.step().type(),
+                        change.result().expectedPrice(),
+                        change.result().actualPrice(),
+                        "Поставщик изменил цену (" + serviceName + ") с "
+                                + change.result().expectedPrice() + " до " + change.result().actualPrice()
+                );
+            }
+            sseService.publishOrderAwaitingConfirmation(
+                    orderId,
+                    summary.currentTotalPrice(),
+                    summary.proposedTotalPrice(),
+                    summary.userMessage()
+            );
+            sseService.publishOrderStatus(orderId, OrderStatus.AWAITING_USER_CONFIRMATION);
+        }
     }
 
     private void handleBookingFailures(UUID orderId, List<StepFailure> failures) {
@@ -591,6 +810,16 @@ public class BookingOrchestrationService {
     }
 
     private record StepFailure(BookingStepCommand step, RuntimeException exception) {
+    }
+
+    private record StepPriceChange(BookingStepCommand step, StepExecutionResult.PriceChanged result) {
+    }
+
+    private record PriceChangeSummary(
+            BigDecimal currentTotalPrice,
+            BigDecimal proposedTotalPrice,
+            String userMessage
+    ) {
     }
 
     private record MappedStepFailure(

@@ -77,6 +77,26 @@ public class StepExecutor {
             responseValidator.validateBookingResponse(bookingReference, response);
             callSucceeded = true;
 
+            BigDecimal expectedPrice = request.price() != null ? request.price() : BigDecimal.ZERO;
+            BigDecimal actualPrice = response.price();
+            boolean explicitPriceChanged = "PRICE_CHANGED".equalsIgnoreCase(response.status())
+                    || Boolean.TRUE.equals(response.priceChanged());
+            boolean priceDiffers = actualPrice != null && actualPrice.compareTo(expectedPrice) != 0;
+
+            if (explicitPriceChanged || priceDiffers) {
+                BigDecimal resolvedNewPrice = actualPrice != null ? actualPrice : expectedPrice;
+                if (resolvedNewPrice == null) {
+                    throw new IllegalStateException("Price change detected without new price from supplier");
+                }
+                inTransaction(() -> {
+                    BookingStep step = findBookingStep(orderId, bookingReference);
+                    String externalId = response.id() != null ? response.id().toString() : null;
+                    step.awaitPriceConfirmation(externalId, resolvedNewPrice);
+                    return true;
+                });
+                return new StepExecutionResult.PriceChanged(response.id(), expectedPrice, resolvedNewPrice);
+            }
+
             inTransaction(() -> {
                 findBookingStep(orderId, bookingReference).confirm(response.id().toString());
                 return true;
@@ -143,6 +163,12 @@ public class StepExecutor {
 
                 String checkIn = (step != null && step.getType() == BookingType.HOTEL) ? step.getCheckIn() : null;
                 String checkOut = (step != null && step.getType() == BookingType.HOTEL) ? step.getCheckOut() : null;
+                String departureDate = (step != null && step.getType() == BookingType.FLIGHT) ? step.getDepartureDate() : null;
+                String arrivalDate = (step != null && step.getType() == BookingType.FLIGHT) ? step.getArrivalDate() : null;
+                String insurancePlan = (step != null && step.getType() == BookingType.INSURANCE && step.getInsurancePlan() != null)
+                        ? step.getInsurancePlan().name()
+                        : null;
+                Integer durationDays = (step != null && step.getType() == BookingType.INSURANCE) ? step.getDurationDays() : null;
 
                 boolean hasPassengers = order.getPassengers() != null && !order.getPassengers().isEmpty();
                 Integer seatsCount = hasPassengers ? order.calculateSeatsCount() : null;
@@ -165,6 +191,10 @@ public class StepExecutor {
                         infantsCount,
                         checkIn,
                         checkOut,
+                        departureDate,
+                        arrivalDate,
+                        insurancePlan,
+                        durationDays,
                         rooms,
                         contact
                 );

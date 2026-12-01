@@ -106,6 +106,7 @@ public class CompositeOrder {
 
     public void recalculatePricing() {
         this.basePrice = bookingSteps.stream()
+                .filter(BookingStep::isActiveForPricing)
                 .map(BookingStep::getPrice)
                 .filter(Objects::nonNull)
                 .reduce(BigDecimal.ZERO, BigDecimal::add)
@@ -118,6 +119,25 @@ public class CompositeOrder {
         this.totalPrice = this.basePrice
                 .add(this.serviceFee)
                 .setScale(2, RoundingMode.HALF_UP);
+    }
+
+    public PricingSummary calculateProposedPricing() {
+        BigDecimal proposedBase = bookingSteps.stream()
+                .filter(BookingStep::isActiveForPricing)
+                .map(BookingStep::effectivePriceForProposedTotal)
+                .filter(Objects::nonNull)
+                .reduce(BigDecimal.ZERO, BigDecimal::add)
+                .setScale(2, RoundingMode.HALF_UP);
+        BigDecimal proposedFee = proposedBase
+                .multiply(SERVICE_FEE_RATE)
+                .setScale(2, RoundingMode.HALF_UP);
+        BigDecimal proposedTotal = proposedBase
+                .add(proposedFee)
+                .setScale(2, RoundingMode.HALF_UP);
+        return new PricingSummary(proposedBase, proposedFee, proposedTotal);
+    }
+
+    public record PricingSummary(BigDecimal basePrice, BigDecimal serviceFee, BigDecimal totalPrice) {
     }
 
     public void addPassenger(
@@ -204,6 +224,11 @@ public class CompositeOrder {
         return history;
     }
 
+    public boolean hasStepsAwaitingPriceConfirmation() {
+        return bookingSteps.stream()
+                .anyMatch(step -> step.getStatus() == BookingStatus.AWAITING_PRICE_CONFIRMATION);
+    }
+
     public void startProcessing() {
         if (status == OrderStatus.COMPLETED) {
             boolean hasPendingSteps = bookingSteps.stream()
@@ -211,6 +236,11 @@ public class CompositeOrder {
             if (!hasPendingSteps) {
                 throw new InvalidStateTransitionException(
                         "Cannot start order processing from status COMPLETED: no pending steps to book");
+            }
+        } else if (status == OrderStatus.AWAITING_USER_CONFIRMATION) {
+            if (hasStepsAwaitingPriceConfirmation()) {
+                throw new InvalidStateTransitionException(
+                        "Cannot start order processing while price changes are awaiting user confirmation");
             }
         } else if (status != OrderStatus.NEW && status != OrderStatus.FAILED) {
             throw new InvalidStateTransitionException(
@@ -220,16 +250,77 @@ public class CompositeOrder {
         this.status = OrderStatus.PROCESSING;
     }
 
+    public void awaitUserConfirmation(String reason, String userMessage) {
+        if (status != OrderStatus.PROCESSING) {
+            throw new InvalidStateTransitionException(
+                    "Cannot move order to AWAITING_USER_CONFIRMATION from status " + status);
+        }
+        if (!hasStepsAwaitingPriceConfirmation()) {
+            throw new InvalidStateTransitionException(
+                    "Cannot move order to AWAITING_USER_CONFIRMATION without steps awaiting price confirmation");
+        }
+        this.status = OrderStatus.AWAITING_USER_CONFIRMATION;
+        if (reason != null && !reason.isBlank()) {
+            this.failureReason = reason;
+        }
+        if (userMessage != null && !userMessage.isBlank()) {
+            this.userMessage = userMessage;
+        }
+    }
+
+    public void confirmPriceChanges() {
+        if (status != OrderStatus.AWAITING_USER_CONFIRMATION) {
+            throw new InvalidStateTransitionException(
+                    "Cannot confirm price changes from status " + status);
+        }
+        if (!hasStepsAwaitingPriceConfirmation()) {
+            throw new InvalidStateTransitionException(
+                    "No booking steps are awaiting price confirmation");
+        }
+        for (BookingStep step : bookingSteps) {
+            if (step.getStatus() == BookingStatus.AWAITING_PRICE_CONFIRMATION) {
+                step.confirmPriceChange();
+            }
+        }
+        recalculatePricing();
+        this.failureReason = null;
+        this.userMessage = null;
+    }
+
+    public void refreshStatusAfterStepResolution() {
+        if (status != OrderStatus.AWAITING_USER_CONFIRMATION || hasStepsAwaitingPriceConfirmation()) {
+            return;
+        }
+        boolean hasFailed = bookingSteps.stream()
+                .anyMatch(s -> s.getStatus() == BookingStatus.FAILED);
+        boolean hasPending = bookingSteps.stream()
+                .anyMatch(s -> s.getStatus() == BookingStatus.PENDING);
+        boolean hasConfirmed = bookingSteps.stream()
+                .anyMatch(s -> s.getStatus() == BookingStatus.CONFIRMED);
+        if (hasFailed) {
+            this.status = OrderStatus.FAILED;
+        } else if (hasPending) {
+            this.status = hasConfirmed ? OrderStatus.FAILED : OrderStatus.NEW;
+            this.failureReason = null;
+            this.userMessage = null;
+        } else if (hasConfirmed) {
+            this.status = OrderStatus.COMPLETED;
+            this.failureReason = null;
+            this.userMessage = null;
+        }
+    }
+
     public void complete() {
         if (status != OrderStatus.PROCESSING) {
             throw new InvalidStateTransitionException(
                     "Cannot complete order from status " + status);
         }
 
-        boolean allStepsConfirmed = bookingSteps.stream()
+        boolean allActiveStepsConfirmed = bookingSteps.stream()
+                .filter(BookingStep::isActiveForPricing)
                 .allMatch(step -> step.getStatus() == BookingStatus.CONFIRMED);
 
-        if (!allStepsConfirmed) {
+        if (!allActiveStepsConfirmed) {
             throw new InvalidStateTransitionException(
                     "Cannot complete order while booking steps are not confirmed");
         }
@@ -318,6 +409,7 @@ public class CompositeOrder {
     public void startCancelling() {
         if (status != OrderStatus.FAILED
                 && status != OrderStatus.PROCESSING
+                && status != OrderStatus.AWAITING_USER_CONFIRMATION
                 && status != OrderStatus.COMPLETED
                 && status != OrderStatus.CANCELLING) {
             throw new InvalidStateTransitionException(

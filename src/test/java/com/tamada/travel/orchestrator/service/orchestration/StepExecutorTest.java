@@ -176,4 +176,36 @@ class StepExecutorTest {
         assertNull(sent.childrenCount());
         assertNull(sent.infantsCount());
     }
+
+    @Test
+    void shouldForwardInsurancePlanDurationAndReturnPriceChangedWhenSupplierChangesPrice() {
+        CompositeOrder order = CompositeOrder.create();
+        UUID orderId = UUID.randomUUID();
+        UUID resourceId = UUID.randomUUID();
+        BookingStep step = order.addBookingStep(BookingType.INSURANCE, resourceId, new BigDecimal("900.00"));
+        step.setInsuranceDetails(com.tamada.travel.orchestrator.model.InsurancePlan.BASIC, 6);
+        UUID stepId = UUID.randomUUID();
+        ReflectionTestUtils.setField(order, "id", orderId);
+        ReflectionTestUtils.setField(step, "id", stepId);
+        step.startProcessing();
+
+        when(repository.findById(orderId)).thenReturn(Optional.of(order));
+        UUID externalId = UUID.randomUUID();
+        when(clientRegistry.book(eq(BookingType.INSURANCE), any(BookingRequest.class)))
+                .thenReturn(new BookingResponse(externalId, stepId, "CONFIRMED", Instant.now(), new BigDecimal("1080.00")));
+
+        StepExecutionResult result = stepExecutor.executeStep(orderId, stepId, BookingType.INSURANCE, resourceId);
+
+        StepExecutionResult.PriceChanged priceChanged = assertInstanceOf(StepExecutionResult.PriceChanged.class, result);
+        assertEquals(externalId, priceChanged.externalBookingId());
+        assertEquals(new BigDecimal("900.00"), priceChanged.expectedPrice());
+        assertEquals(new BigDecimal("1080.00"), priceChanged.actualPrice());
+        assertEquals(BookingStatus.AWAITING_PRICE_CONFIRMATION, step.getStatus());
+        assertEquals(new BigDecimal("1080.00"), step.getProposedPrice());
+
+        ArgumentCaptor<BookingRequest> requestCaptor = ArgumentCaptor.forClass(BookingRequest.class);
+        verify(clientRegistry).book(eq(BookingType.INSURANCE), requestCaptor.capture());
+        assertEquals("BASIC", requestCaptor.getValue().insurancePlan());
+        assertEquals(6, requestCaptor.getValue().durationDays());
+    }
 }

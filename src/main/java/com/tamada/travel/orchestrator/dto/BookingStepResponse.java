@@ -5,6 +5,7 @@ import com.fasterxml.jackson.annotation.JsonProperty;
 import com.tamada.travel.orchestrator.dto.error.StepErrorDetailsResponse;
 import com.tamada.travel.orchestrator.model.BookingStatus;
 import com.tamada.travel.orchestrator.model.BookingType;
+import com.tamada.travel.orchestrator.model.InsurancePlan;
 import io.swagger.v3.oas.annotations.media.ArraySchema;
 import io.swagger.v3.oas.annotations.media.Schema;
 
@@ -72,7 +73,31 @@ public record BookingStepResponse(
 
         @Schema(description = "Подробная техническая информация об ошибке от поставщика")
         @JsonInclude(JsonInclude.Include.NON_NULL)
-        StepErrorDetailsResponse errorDetails
+        StepErrorDetailsResponse errorDetails,
+
+        @Schema(description = "Дата вылета (только для FLIGHT)", example = "2026-12-10")
+        @JsonInclude(JsonInclude.Include.NON_NULL)
+        String departureDate,
+
+        @Schema(description = "Дата прилёта (только для FLIGHT)", example = "2026-12-16")
+        @JsonInclude(JsonInclude.Include.NON_NULL)
+        String arrivalDate,
+
+        @Schema(description = "Тариф страхования (BASIC или EXTENDED, только для INSURANCE)", example = "BASIC")
+        @JsonInclude(JsonInclude.Include.NON_NULL)
+        InsurancePlan insurancePlan,
+
+        @Schema(description = "Длительность поездки в днях (только для INSURANCE)", example = "6")
+        @JsonInclude(JsonInclude.Include.NON_NULL)
+        Integer durationDays,
+
+        @Schema(description = "Новая цена от поставщика, ожидающая согласия пользователя", example = "9500.00")
+        @JsonInclude(JsonInclude.Include.NON_NULL)
+        BigDecimal proposedPrice,
+
+        @Schema(description = "Предыдущая цена шага до согласования изменения цены", example = "8000.00")
+        @JsonInclude(JsonInclude.Include.NON_NULL)
+        BigDecimal previousPrice
 ) {
     public BookingStepResponse(
             UUID id,
@@ -81,7 +106,7 @@ public record BookingStepResponse(
             BookingStatus status,
             String externalId
     ) {
-        this(id, type, resourceId, status, externalId, BigDecimal.ZERO.setScale(2, RoundingMode.HALF_UP), null, null, null, null, null, null, null, null, null);
+        this(id, type, resourceId, status, externalId, BigDecimal.ZERO.setScale(2, RoundingMode.HALF_UP), null, null, null, null, null, null, null, null, null, null, null, null, null, null, null);
     }
 
     public BookingStepResponse(
@@ -92,7 +117,7 @@ public record BookingStepResponse(
             String externalId,
             BigDecimal price
     ) {
-        this(id, type, resourceId, status, externalId, price, null, null, null, null, null, null, null, null, null);
+        this(id, type, resourceId, status, externalId, price, null, null, null, null, null, null, null, null, null, null, null, null, null, null, null);
     }
 
     public BookingStepResponse(
@@ -105,7 +130,7 @@ public record BookingStepResponse(
             Integer roomsCount,
             List<HotelRoomResponse> rooms
     ) {
-        this(id, type, resourceId, status, externalId, price, roomsCount, null, null, rooms, null, null, null, null, null);
+        this(id, type, resourceId, status, externalId, price, roomsCount, null, null, rooms, null, null, null, null, null, null, null, null, null, null, null);
     }
 
     public BookingStepResponse(
@@ -123,6 +148,26 @@ public record BookingStepResponse(
             String cancellationReason,
             StepErrorDetailsResponse errorDetails
     ) {
-        this(id, type, resourceId, status, externalId, price, roomsCount, null, null, rooms, errorCode, errorMessage, userMessage, cancellationReason, errorDetails);
+        this(id, type, resourceId, status, externalId, price, roomsCount, null, null, rooms, errorCode, errorMessage, userMessage, cancellationReason, errorDetails, null, null, null, null, null, null);
+    }
+
+    public BookingStepResponse(
+            UUID id,
+            BookingType type,
+            UUID resourceId,
+            BookingStatus status,
+            String externalId,
+            BigDecimal price,
+            Integer roomsCount,
+            String checkIn,
+            String checkOut,
+            List<HotelRoomResponse> rooms,
+            String errorCode,
+            String errorMessage,
+            String userMessage,
+            String cancellationReason,
+            StepErrorDetailsResponse errorDetails
+    ) {
+        this(id, type, resourceId, status, externalId, price, roomsCount, checkIn, checkOut, rooms, errorCode, errorMessage, userMessage, cancellationReason, errorDetails, null, null, null, null, null, null);
     }
 }

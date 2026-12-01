@@ -805,6 +805,100 @@ class CompositeOrderServiceTest {
         assertEquals(2, mappedHotel.rooms().get(0).quantity());
     }
 
+    @Test
+    void shouldValidateAndCalculateInsuranceAndSingleServiceFeeOnCreateAndRecalculateOnStepCancel() {
+        UUID flightId = UUID.randomUUID();
+        UUID hotelId = UUID.randomUUID();
+        UUID insuranceId = UUID.randomUUID();
+
+        CreateBookingStepRequest flight = new CreateBookingStepRequest(
+                BookingType.FLIGHT, flightId, new BigDecimal("10000.00")
+        );
+        CreateBookingStepRequest hotel = new CreateBookingStepRequest(
+                BookingType.HOTEL,
+                hotelId,
+                new BigDecimal("9100.00"),
+                1,
+                "2026-12-10",
+                "2026-12-16",
+                List.of(new HotelRoomRequest("Стандарт", "Базовый", new BigDecimal("9100.00")))
+        );
+        CreateBookingStepRequest insurance = new CreateBookingStepRequest(
+                BookingType.INSURANCE,
+                insuranceId,
+                new BigDecimal("900.00"),
+                null, null, null, null,
+                null, null, "BASIC", 6
+        );
+        List<PassengerRequest> passengers = List.of(
+                new PassengerRequest(PassengerType.ADULT, "Иван", "Иванов", LocalDate.of(1990, 1, 1), "RU", "PASSPORT", "1"),
+                new PassengerRequest(PassengerType.ADULT, "Мария", "Иванова", LocalDate.of(1992, 2, 2), "RU", "PASSPORT", "2")
+        );
+
+        when(repository.save(any(CompositeOrder.class))).thenAnswer(invocation -> invocation.getArgument(0));
+
+        OrderResponse created = service.createOrder(new CreateOrderRequest(List.of(flight, hotel, insurance), passengers, null));
+
+        // 10000 + 9100 + 900 = 20000.00 -> 0.67% = 134.00 -> 20134.00
+        assertEquals(new BigDecimal("20000.00"), created.basePrice());
+        assertEquals(new BigDecimal("134.00"), created.serviceFee());
+        assertEquals(new BigDecimal("20134.00"), created.totalPrice());
+        assertEquals(6, created.bookingSteps().get(2).durationDays());
+
+        // Now test cancelling pending insurance step -> base 19100.00, fee 127.97, total 19227.97
+        UUID orderId = UUID.randomUUID();
+        CompositeOrder storedOrder = CompositeOrder.create();
+        org.springframework.test.util.ReflectionTestUtils.setField(storedOrder, "id", orderId);
+        BookingStep f = storedOrder.addBookingStep(BookingType.FLIGHT, flightId, new BigDecimal("10000.00"));
+        org.springframework.test.util.ReflectionTestUtils.setField(f, "id", UUID.randomUUID());
+        BookingStep h = storedOrder.addBookingStep(BookingType.HOTEL, hotelId, new BigDecimal("9100.00"));
+        org.springframework.test.util.ReflectionTestUtils.setField(h, "id", UUID.randomUUID());
+        BookingStep ins = storedOrder.addBookingStep(BookingType.INSURANCE, insuranceId, new BigDecimal("900.00"));
+        UUID insStepId = UUID.randomUUID();
+        org.springframework.test.util.ReflectionTestUtils.setField(ins, "id", insStepId);
+
+        when(repository.findById(orderId)).thenReturn(Optional.of(storedOrder));
+
+        OrderResponse afterCancel = service.cancelStep(orderId, insStepId);
+        assertEquals(BookingStatus.CANCELLED, afterCancel.bookingSteps().get(2).status());
+        assertEquals(new BigDecimal("19100.00"), afterCancel.basePrice());
+        assertEquals(new BigDecimal("127.97"), afterCancel.serviceFee());
+        assertEquals(new BigDecimal("19227.97"), afterCancel.totalPrice());
+    }
+
+    @Test
+    void shouldRejectTamperedInsurancePriceOnCreateOrder() {
+        CreateBookingStepRequest flight = new CreateBookingStepRequest(
+                BookingType.FLIGHT, UUID.randomUUID(), new BigDecimal("10000.00")
+        );
+        CreateBookingStepRequest hotel = new CreateBookingStepRequest(
+                BookingType.HOTEL,
+                UUID.randomUUID(),
+                new BigDecimal("8000.00"),
+                1,
+                "2026-12-10",
+                "2026-12-16",
+                List.of(new HotelRoomRequest("Стандарт", "Базовый", new BigDecimal("8000.00")))
+        );
+        CreateBookingStepRequest tamperedInsurance = new CreateBookingStepRequest(
+                BookingType.INSURANCE,
+                UUID.randomUUID(),
+                new BigDecimal("10.00"),
+                null, null, null, null,
+                null, null, "EXTENDED", 6
+        );
+        List<PassengerRequest> passengers = List.of(
+                new PassengerRequest(PassengerType.ADULT, "Иван", "Иванов", LocalDate.of(1990, 1, 1), "RU", "PASSPORT", "1"),
+                new PassengerRequest(PassengerType.ADULT, "Мария", "Иванова", LocalDate.of(1992, 2, 2), "RU", "PASSPORT", "2")
+        );
+
+        assertThrows(
+                InvalidBookingDataException.class,
+                () -> service.createOrder(new CreateOrderRequest(List.of(flight, hotel, tamperedInsurance), passengers, null))
+        );
+        verify(repository, never()).save(any());
+    }
+
     private CreateBookingStepRequest validHotelStep(UUID hotelId, BigDecimal price) {
         return new CreateBookingStepRequest(
                 BookingType.HOTEL,

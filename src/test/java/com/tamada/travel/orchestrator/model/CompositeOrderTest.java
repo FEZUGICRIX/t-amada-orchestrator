@@ -470,4 +470,76 @@ class CompositeOrderTest {
                 () -> order.replaceBookingStep(stepId, UUID.randomUUID(), new BigDecimal("6000.00"), null)
         );
     }
+
+    @Test
+    void shouldExcludeCancelledStepsFromBasePriceAndServiceFee() {
+        CompositeOrder order = CompositeOrder.create();
+        BookingStep flight = order.addBookingStep(BookingType.FLIGHT, UUID.randomUUID(), new BigDecimal("10000.00"));
+        BookingStep hotel = order.addBookingStep(BookingType.HOTEL, UUID.randomUUID(), new BigDecimal("5000.00"));
+        BookingStep insurance = order.addBookingStep(BookingType.INSURANCE, UUID.randomUUID(), new BigDecimal("900.00"));
+
+        // 15900 * 0.0067 = 106.53 -> total 16006.53
+        assertEquals(new BigDecimal("15900.00"), order.getBasePrice());
+        assertEquals(new BigDecimal("106.53"), order.getServiceFee());
+        assertEquals(new BigDecimal("16006.53"), order.getTotalPrice());
+
+        // Cancel insurance -> active base = 15000.00, fee = 100.50, total = 15100.50
+        insurance.cancelPendingOrFailed("Отменено пользователем", "Отменено");
+        order.recalculatePricing();
+        assertEquals(new BigDecimal("15000.00"), order.getBasePrice());
+        assertEquals(new BigDecimal("100.50"), order.getServiceFee());
+        assertEquals(new BigDecimal("15100.50"), order.getTotalPrice());
+
+        // Cancel confirmed hotel -> active base = 10000.00, fee = 67.00, total = 10067.00
+        order.startProcessing();
+        hotel.startProcessing();
+        hotel.confirm("hotel-ext-1");
+        hotel.startCancelling("Отменено");
+        hotel.cancel("Отменено", "Отменено");
+        order.recalculatePricing();
+        assertEquals(new BigDecimal("10000.00"), order.getBasePrice());
+        assertEquals(new BigDecimal("67.00"), order.getServiceFee());
+        assertEquals(new BigDecimal("10067.00"), order.getTotalPrice());
+        assertEquals(BookingStatus.PENDING, flight.getStatus());
+    }
+
+    @Test
+    void shouldTransitionToAwaitingUserConfirmationAndConfirmPriceChange() {
+        CompositeOrder order = CompositeOrder.create();
+        BookingStep flight = order.addBookingStep(BookingType.FLIGHT, UUID.randomUUID(), new BigDecimal("10000.00"));
+        BookingStep hotel = order.addBookingStep(BookingType.HOTEL, UUID.randomUUID(), new BigDecimal("8000.00"));
+
+        order.startProcessing();
+        flight.startProcessing();
+        flight.confirm("flight-ext-1");
+
+        hotel.startProcessing();
+        hotel.awaitPriceConfirmation("hotel-ext-2", new BigDecimal("9500.00"));
+        order.awaitUserConfirmation("Цена выросла", "Ожидаем подтверждения");
+
+        assertEquals(OrderStatus.AWAITING_USER_CONFIRMATION, order.getStatus());
+        assertEquals(BookingStatus.AWAITING_PRICE_CONFIRMATION, hotel.getStatus());
+        assertEquals(new BigDecimal("9500.00"), hotel.getProposedPrice());
+
+        // Cannot resume processing before user confirms
+        assertThrows(InvalidStateTransitionException.class, order::startProcessing);
+
+        CompositeOrder.PricingSummary proposed = order.calculateProposedPricing();
+        assertEquals(new BigDecimal("19500.00"), proposed.basePrice());
+        assertEquals(new BigDecimal("130.65"), proposed.serviceFee());
+        assertEquals(new BigDecimal("19630.65"), proposed.totalPrice());
+
+        order.confirmPriceChanges();
+        assertEquals(BookingStatus.CONFIRMED, hotel.getStatus());
+        assertEquals(new BigDecimal("9500.00"), hotel.getPrice());
+        assertEquals(new BigDecimal("8000.00"), hotel.getPreviousPrice());
+        assertNull(hotel.getProposedPrice());
+        assertEquals(new BigDecimal("19500.00"), order.getBasePrice());
+        assertEquals(new BigDecimal("130.65"), order.getServiceFee());
+        assertEquals(new BigDecimal("19630.65"), order.getTotalPrice());
+
+        order.startProcessing();
+        order.complete();
+        assertEquals(OrderStatus.COMPLETED, order.getStatus());
+    }
 }

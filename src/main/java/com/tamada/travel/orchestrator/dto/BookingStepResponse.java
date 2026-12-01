@@ -39,6 +39,16 @@ public record BookingStepResponse(
         @JsonInclude(JsonInclude.Include.NON_NULL)
         Integer roomsCount,
 
+        @Schema(description = "Дата заезда в отель (YYYY-MM-DD)", example = "2026-12-10")
+        @JsonProperty("checkIn")
+        @JsonInclude(JsonInclude.Include.NON_NULL)
+        String checkIn,
+
+        @Schema(description = "Дата выезда из отеля (YYYY-MM-DD)", example = "2026-12-15")
+        @JsonProperty("checkOut")
+        @JsonInclude(JsonInclude.Include.NON_NULL)
+        String checkOut,
+
         @ArraySchema(schema = @Schema(description = "Список забронированных номеров в отеле"))
         @JsonProperty("rooms")
         @JsonInclude(JsonInclude.Include.NON_EMPTY)
@@ -71,7 +81,7 @@ public record BookingStepResponse(
             BookingStatus status,
             String externalId
     ) {
-        this(id, type, resourceId, status, externalId, BigDecimal.ZERO.setScale(2, RoundingMode.HALF_UP), null, null, null, null, null, null, null);
+        this(id, type, resourceId, status, externalId, BigDecimal.ZERO.setScale(2, RoundingMode.HALF_UP), null, null, null, null, null, null, null, null, null);
     }
 
     public BookingStepResponse(
@@ -82,7 +92,7 @@ public record BookingStepResponse(
             String externalId,
             BigDecimal price
     ) {
-        this(id, type, resourceId, status, externalId, price, null, null, null, null, null, null, null);
+        this(id, type, resourceId, status, externalId, price, null, null, null, null, null, null, null, null, null);
     }
 
     public BookingStepResponse(
@@ -95,6 +105,24 @@ public record BookingStepResponse(
             Integer roomsCount,
             List<HotelRoomResponse> rooms
     ) {
-        this(id, type, resourceId, status, externalId, price, roomsCount, rooms, null, null, null, null, null);
+        this(id, type, resourceId, status, externalId, price, roomsCount, null, null, rooms, null, null, null, null, null);
+    }
+
+    public BookingStepResponse(
+            UUID id,
+            BookingType type,
+            UUID resourceId,
+            BookingStatus status,
+            String externalId,
+            BigDecimal price,
+            Integer roomsCount,
+            List<HotelRoomResponse> rooms,
+            String errorCode,
+            String errorMessage,
+            String userMessage,
+            String cancellationReason,
+            StepErrorDetailsResponse errorDetails
+    ) {
+        this(id, type, resourceId, status, externalId, price, roomsCount, null, null, rooms, errorCode, errorMessage, userMessage, cancellationReason, errorDetails);
     }
 }

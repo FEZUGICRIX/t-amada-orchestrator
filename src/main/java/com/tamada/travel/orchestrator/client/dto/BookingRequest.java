@@ -22,21 +22,40 @@ public record BookingRequest(
         Integer adultsCount,
         Integer childrenCount,
         Integer infantsCount,
+        String checkIn,
+        String checkOut,
         List<RoomDetail> rooms,
         CustomerContactDetail customerContact
 ) {
     public BookingRequest(UUID resourceId, UUID bookingReference) {
-        this(resourceId, bookingReference, null, null, null, null, null, null, null, null);
+        this(resourceId, bookingReference, null, null, null, null, null, null, null, null, null, null);
+    }
+
+    public BookingRequest(
+            UUID resourceId,
+            UUID bookingReference,
+            BigDecimal price,
+            String currency,
+            Integer seatsCount,
+            Integer adultsCount,
+            Integer childrenCount,
+            Integer infantsCount,
+            List<RoomDetail> rooms,
+            CustomerContactDetail customerContact
+    ) {
+        this(resourceId, bookingReference, price, currency, seatsCount, adultsCount, childrenCount, infantsCount, null, null, rooms, customerContact);
     }
 
     @JsonInclude(JsonInclude.Include.NON_NULL)
     public record RoomDetail(
             UUID id,
+            UUID roomId,
             String variantId,
             String category,
             String tariff,
             String mealType,
             BigDecimal price,
+            Integer quantity,
             String cancellationPolicy,
             String stayConditions
     ) {
@@ -47,7 +66,20 @@ public record BookingRequest(
                 BigDecimal price,
                 String stayConditions
         ) {
-            this(id, null, category, tariff, null, price, null, stayConditions);
+            this(id, null, null, category, tariff, null, price, 1, null, stayConditions);
+        }
+
+        public RoomDetail(
+                UUID id,
+                String variantId,
+                String category,
+                String tariff,
+                String mealType,
+                BigDecimal price,
+                String cancellationPolicy,
+                String stayConditions
+        ) {
+            this(id, null, variantId, category, tariff, mealType, price, 1, cancellationPolicy, stayConditions);
         }
     }
 

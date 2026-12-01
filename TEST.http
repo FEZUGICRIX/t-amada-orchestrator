@@ -27,7 +27,17 @@ Content-Type: application/json
     },
     {
       "type": "HOTEL",
-      "resourceId": "{{hotelResourceId}}"
+      "resourceId": "{{hotelResourceId}}",
+      "checkIn": "2026-12-10",
+      "checkOut": "2026-12-15",
+      "rooms": [
+        {
+          "category": "Стандарт двухместный",
+          "tariff": "Базовый",
+          "price": 8500.00,
+          "quantity": 1
+        }
+      ]
     }
   ]
 }
@@ -45,7 +55,17 @@ Content-Type: application/json
     },
     {
       "type": "HOTEL",
-      "resourceId": "{{hotelResourceId}}"
+      "resourceId": "{{hotelResourceId}}",
+      "checkIn": "2026-12-10",
+      "checkOut": "2026-12-15",
+      "rooms": [
+        {
+          "category": "Стандарт двухместный",
+          "tariff": "Базовый",
+          "price": 8500.00,
+          "quantity": 1
+        }
+      ]
     },
     {
       "type": "INSURANCE",
@@ -75,7 +95,17 @@ Content-Type: application/json
     },
     {
       "type": "HOTEL",
-      "resourceId": "{{hotelResourceId}}"
+      "resourceId": "{{hotelResourceId}}",
+      "checkIn": "2026-12-10",
+      "checkOut": "2026-12-15",
+      "rooms": [
+        {
+          "category": "Стандарт двухместный",
+          "tariff": "Базовый",
+          "price": 8500.00,
+          "quantity": 1
+        }
+      ]
     },
     {
       "type": "INSURANCE",
@@ -136,7 +166,17 @@ Content-Type: application/json
     {
       "type": "HOTEL",
       "resourceId": "{{hotelResourceId}}",
-      "price": 8500.00
+      "price": 8500.00,
+      "checkIn": "2026-12-10",
+      "checkOut": "2026-12-15",
+      "rooms": [
+        {
+          "category": "Стандарт двухместный",
+          "tariff": "Базовый",
+          "price": 8500.00,
+          "quantity": 1
+        }
+      ]
     },
     {
       "type": "INSURANCE",
@@ -170,18 +210,22 @@ Content-Type: application/json
     {
       "type": "HOTEL",
       "resourceId": "{{hotelResourceId}}",
-      "roomsCount": 2,
+      "roomsCount": 3,
+      "checkIn": "2026-12-10",
+      "checkOut": "2026-12-15",
       "rooms": [
         {
           "category": "Люкс",
           "tariff": "С завтраком",
           "price": 12000.00,
+          "quantity": 2,
           "stayConditions": "Завтрак 'шведский стол' включен, бесплатная отмена до 14:00 дня заезда"
         },
         {
-          "category": "Стандарт",
+          "category": "Стандарт двухместный",
           "tariff": "Без питания",
           "price": 7000.00,
+          "quantity": 1,
           "stayConditions": "Невозвратный тариф, заезд после 14:00, выезд до 12:00"
         }
       ]

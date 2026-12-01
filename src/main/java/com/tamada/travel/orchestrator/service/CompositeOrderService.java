@@ -94,32 +94,28 @@ public class CompositeOrderService {
         CompositeOrder order = CompositeOrder.create();
 
         for (var booking : request.bookings()) {
-            BigDecimal price = booking.price() != null ? booking.price() : BigDecimal.ZERO;
-            if (booking.type() == BookingType.HOTEL && booking.rooms() != null && !booking.rooms().isEmpty()) {
-                BigDecimal roomsTotal = booking.rooms().stream()
-                        .map(HotelRoomRequest::price)
-                        .filter(Objects::nonNull)
-                        .reduce(BigDecimal.ZERO, BigDecimal::add);
-                if (price.compareTo(BigDecimal.ZERO) == 0) {
-                    price = roomsTotal;
-                }
-            }
+            BigDecimal price = resolveStepPrice(booking);
 
             var step = order.addBookingStep(booking.type(), booking.resourceId(), price);
-            if (booking.type() == BookingType.HOTEL && booking.rooms() != null && !booking.rooms().isEmpty()) {
-                for (var roomReq : booking.rooms()) {
-                    step.addRoom(
-                            roomReq.variantId(),
-                            roomReq.category(),
-                            roomReq.tariff(),
-                            roomReq.mealType(),
-                            roomReq.price(),
-                            roomReq.cancellationPolicy(),
-                            roomReq.stayConditions()
-                    );
+            if (booking.type() == BookingType.HOTEL) {
+                step.setStayDates(booking.checkIn(), booking.checkOut());
+                if (booking.rooms() != null && !booking.rooms().isEmpty()) {
+                    for (var roomReq : booking.rooms()) {
+                        step.addRoom(
+                                roomReq.roomId(),
+                                roomReq.variantId(),
+                                roomReq.effectiveCategory(),
+                                roomReq.effectiveTariff(),
+                                roomReq.mealType(),
+                                roomReq.price(),
+                                roomReq.effectiveQuantity(),
+                                roomReq.cancellationPolicy(),
+                                roomReq.stayConditions()
+                        );
+                    }
+                    step.recalculatePriceFromRooms();
+                    order.recalculatePricing();
                 }
-                step.recalculatePriceFromRooms();
-                order.recalculatePricing();
             }
         }
 
@@ -352,21 +348,14 @@ public class CompositeOrderService {
         BookingStep step = order.findBookingStep(targetStepId)
                 .orElseThrow(() -> new InvalidStateTransitionException("Booking step not found: " + targetStepId));
 
-        BigDecimal price = request.price() != null ? request.price() : BigDecimal.ZERO;
-        if (request.type() == BookingType.HOTEL && request.rooms() != null && !request.rooms().isEmpty()) {
-            BigDecimal roomsTotal = request.rooms().stream()
-                    .map(HotelRoomRequest::price)
-                    .filter(Objects::nonNull)
-                    .reduce(BigDecimal.ZERO, BigDecimal::add);
-            if (price.compareTo(BigDecimal.ZERO) == 0) {
-                price = roomsTotal;
-            }
-        }
+        BigDecimal price = resolveStepPrice(request);
 
         order.replaceBookingStep(
                 step.getId(),
                 request.resourceId(),
                 price,
+                request.checkIn(),
+                request.checkOut(),
                 request.rooms()
         );
 
@@ -414,10 +403,26 @@ public class CompositeOrderService {
                 request.resourceId(),
                 request.price(),
                 request.roomsCount(),
+                request.checkIn(),
+                request.checkOut(),
                 request.rooms()
         );
 
         return modifyStep(orderId, null, BookingType.HOTEL, request.toCreateBookingStepRequest());
+    }
+
+    private BigDecimal resolveStepPrice(CreateBookingStepRequest booking) {
+        BigDecimal price = booking.price() != null ? booking.price() : BigDecimal.ZERO;
+        if (booking.type() == BookingType.HOTEL && booking.rooms() != null && !booking.rooms().isEmpty()) {
+            BigDecimal roomsTotal = booking.rooms().stream()
+                    .filter(room -> room.price() != null)
+                    .map(room -> room.price().multiply(BigDecimal.valueOf(room.effectiveQuantity())))
+                    .reduce(BigDecimal.ZERO, BigDecimal::add);
+            if (price.compareTo(BigDecimal.ZERO) == 0) {
+                return roomsTotal;
+            }
+        }
+        return price;
     }
 
     public OrderResponse replaceStep(UUID orderId, UUID stepId, CreateBookingStepRequest request) {

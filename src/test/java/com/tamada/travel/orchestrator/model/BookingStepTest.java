@@ -323,5 +323,34 @@ class BookingStepTest {
         assertNull(second.getVariantId());
         assertNull(second.getMealType());
         assertNull(second.getCancellationPolicy());
+        assertEquals(1, second.getQuantity());
+    }
+
+    @Test
+    void shouldRecalculatePriceAndRoomsCountWithQuantityAndStayDates() {
+        CompositeOrder order = CompositeOrder.create();
+        BookingStep hotelStep = new BookingStep(order, BookingType.HOTEL, UUID.randomUUID());
+        UUID roomId = UUID.randomUUID();
+
+        hotelStep.setStayDates("2026-12-10", "2026-12-15");
+        hotelStep.addRoom(
+                roomId,
+                roomId.toString(),
+                "Люкс",
+                "С завтраком",
+                "BB",
+                new BigDecimal("10000.00"),
+                2,
+                "Бесплатная отмена",
+                "Условия"
+        );
+        hotelStep.addRoom("Стандарт", "Базовый", new BigDecimal("5000.00"), null);
+        hotelStep.recalculatePriceFromRooms();
+
+        assertEquals("2026-12-10", hotelStep.getCheckIn());
+        assertEquals("2026-12-15", hotelStep.getCheckOut());
+        assertEquals(3, hotelStep.getRoomsCount());
+        assertEquals(new BigDecimal("25000.00"), hotelStep.getPrice());
+        assertEquals(roomId, hotelStep.getRooms().get(0).getRoomId());
     }
 }

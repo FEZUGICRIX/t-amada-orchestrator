@@ -76,25 +76,32 @@ public class OrderMapper {
         }
 
         Integer roomsCount = null;
+        String checkIn = null;
+        String checkOut = null;
         List<HotelRoomResponse> roomResponses = null;
 
-        if (step.getType() == BookingType.HOTEL
-                && step.getRooms() != null
-                && Hibernate.isInitialized(step.getRooms())
-                && !step.getRooms().isEmpty()) {
-            roomsCount = step.getRooms().size();
-            roomResponses = step.getRooms().stream()
-                    .map(r -> new HotelRoomResponse(
-                            r.getId(),
-                            r.getVariantId(),
-                            r.getCategory(),
-                            r.getTariff(),
-                            r.getMealType(),
-                            r.getPrice(),
-                            r.getCancellationPolicy(),
-                            r.getStayConditions()
-                    ))
-                    .toList();
+        if (step.getType() == BookingType.HOTEL) {
+            checkIn = step.getCheckIn();
+            checkOut = step.getCheckOut();
+            if (step.getRooms() != null
+                    && Hibernate.isInitialized(step.getRooms())
+                    && !step.getRooms().isEmpty()) {
+                roomsCount = step.getRoomsCount();
+                roomResponses = step.getRooms().stream()
+                        .map(r -> new HotelRoomResponse(
+                                r.getId(),
+                                r.getRoomId(),
+                                r.getVariantId(),
+                                r.getCategory(),
+                                r.getTariff(),
+                                r.getMealType(),
+                                r.getPrice(),
+                                r.getQuantity(),
+                                r.getCancellationPolicy(),
+                                r.getStayConditions()
+                        ))
+                        .toList();
+            }
         }
 
         StepErrorDetailsResponse errorDetails = parseErrorDetails(step.getErrorDetails());
@@ -107,6 +114,8 @@ public class OrderMapper {
                 step.getExternalId(),
                 step.getPrice(),
                 roomsCount,
+                checkIn,
+                checkOut,
                 roomResponses,
                 step.getErrorCode(),
                 step.getErrorMessage(),

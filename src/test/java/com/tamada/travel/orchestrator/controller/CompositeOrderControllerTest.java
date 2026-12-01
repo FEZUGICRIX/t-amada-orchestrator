@@ -584,9 +584,10 @@ class CompositeOrderControllerTest {
         UUID hotelId = UUID.randomUUID();
         UUID room1Id = UUID.randomUUID();
         UUID room2Id = UUID.randomUUID();
+        UUID catalogRoom1Id = UUID.randomUUID();
 
         List<HotelRoomResponse> roomResponses = List.of(
-                new HotelRoomResponse(room1Id, "Люкс", "С завтраком", new BigDecimal("12000.00"), "Завтрак включен"),
+                new HotelRoomResponse(room1Id, catalogRoom1Id, catalogRoom1Id.toString(), "Люкс", "С завтраком", "BB", new BigDecimal("12000.00"), 2, null, "Завтрак включен"),
                 new HotelRoomResponse(room2Id, "Стандарт", "Базовый", new BigDecimal("8000.00"), "Без отмены")
         );
 
@@ -596,9 +597,16 @@ class CompositeOrderControllerTest {
                 hotelId,
                 BookingStatus.PENDING,
                 null,
-                new BigDecimal("20000.00"),
-                2,
-                roomResponses
+                new BigDecimal("32000.00"),
+                3,
+                "2026-12-10",
+                "2026-12-15",
+                roomResponses,
+                null,
+                null,
+                null,
+                null,
+                null
         );
 
         OrderResponse response = new OrderResponse(
@@ -606,9 +614,9 @@ class CompositeOrderControllerTest {
                 OrderStatus.NEW,
                 Instant.parse("2026-10-03T10:00:00Z"),
                 Instant.parse("2026-10-03T10:00:00Z"),
-                new BigDecimal("20000.00"),
-                new BigDecimal("134.00"),
-                new BigDecimal("20134.00"),
+                new BigDecimal("32000.00"),
+                new BigDecimal("214.40"),
+                new BigDecimal("32214.40"),
                 List.of(stepResponse),
                 List.of(),
                 null
@@ -625,12 +633,16 @@ class CompositeOrderControllerTest {
                                     {
                                       "type": "HOTEL",
                                       "resourceId": "%s",
-                                      "roomsCount": 2,
+                                      "roomsCount": 3,
+                                      "checkIn": "2026-12-10",
+                                      "checkOut": "2026-12-15",
                                       "rooms": [
                                         {
+                                          "roomId": "%s",
                                           "category": "Люкс",
                                           "tariff": "С завтраком",
                                           "price": 12000.00,
+                                          "quantity": 2,
                                           "stayConditions": "Завтрак включен"
                                         },
                                         {
@@ -643,22 +655,27 @@ class CompositeOrderControllerTest {
                                     }
                                   ]
                                 }
-                                """.formatted(hotelId)))
+                                """.formatted(hotelId, catalogRoom1Id)))
                 .andExpect(status().isCreated())
                 .andExpect(jsonPath("$.id").value(id.toString()))
                 .andExpect(jsonPath("$.bookingSteps[0].type").value("HOTEL"))
-                .andExpect(jsonPath("$.bookingSteps[0].roomsCount").value(2))
+                .andExpect(jsonPath("$.bookingSteps[0].roomsCount").value(3))
+                .andExpect(jsonPath("$.bookingSteps[0].checkIn").value("2026-12-10"))
+                .andExpect(jsonPath("$.bookingSteps[0].checkOut").value("2026-12-15"))
+                .andExpect(jsonPath("$.bookingSteps[0].rooms[0].roomId").value(catalogRoom1Id.toString()))
                 .andExpect(jsonPath("$.bookingSteps[0].rooms[0].category").value("Люкс"))
                 .andExpect(jsonPath("$.bookingSteps[0].rooms[0].tariff").value("С завтраком"))
                 .andExpect(jsonPath("$.bookingSteps[0].rooms[0].price").value(12000.00))
+                .andExpect(jsonPath("$.bookingSteps[0].rooms[0].quantity").value(2))
                 .andExpect(jsonPath("$.bookingSteps[0].rooms[0].stayConditions").value("Завтрак включен"))
                 .andExpect(jsonPath("$.bookingSteps[0].rooms[1].category").value("Стандарт"))
                 .andExpect(jsonPath("$.bookingSteps[0].rooms[1].tariff").value("Базовый"))
                 .andExpect(jsonPath("$.bookingSteps[0].rooms[1].price").value(8000.00))
+                .andExpect(jsonPath("$.bookingSteps[0].rooms[1].quantity").value(1))
                 .andExpect(jsonPath("$.bookingSteps[0].rooms[1].stayConditions").value("Без отмены"))
-                .andExpect(jsonPath("$.basePrice").value(20000.00))
-                .andExpect(jsonPath("$.serviceFee").value(134.00))
-                .andExpect(jsonPath("$.totalPrice").value(20134.00));
+                .andExpect(jsonPath("$.basePrice").value(32000.00))
+                .andExpect(jsonPath("$.serviceFee").value(214.40))
+                .andExpect(jsonPath("$.totalPrice").value(32214.40));
     }
 
     @Test
@@ -904,5 +921,77 @@ class CompositeOrderControllerTest {
                                 """.formatted(newHotelId)))
                 .andExpect(status().isConflict())
                 .andExpect(jsonPath("$.status").value(409));
+    }
+
+    @Test
+    void shouldAcceptHotelRoomWithRoomIdAndAliasesWithoutTariffAndCategory() throws Exception {
+        UUID orderId = UUID.randomUUID();
+        UUID hotelId = UUID.randomUUID();
+        UUID catalogRoomId = UUID.randomUUID();
+
+        OrderResponse response = new OrderResponse(
+                orderId,
+                OrderStatus.NEW,
+                Instant.parse("2026-10-03T10:00:00Z"),
+                Instant.parse("2026-10-03T10:00:00Z"),
+                List.of()
+        );
+        when(service.createOrder(any())).thenReturn(response);
+
+        mockMvc.perform(
+                post("/api/v1/orders")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("""
+                                {
+                                  "bookings": [
+                                    {
+                                      "type": "HOTEL",
+                                      "resourceId": "%s",
+                                      "checkIn": "2026-12-10",
+                                      "checkOut": "2026-12-15",
+                                      "rooms": [
+                                        {
+                                          "roomId": "%s",
+                                          "pricePerNight": 8500.00,
+                                          "quantity": 2
+                                        }
+                                      ]
+                                    }
+                                  ]
+                                }
+                                """.formatted(hotelId, catalogRoomId)))
+                .andExpect(status().isCreated())
+                .andExpect(jsonPath("$.id").value(orderId.toString()));
+    }
+
+    @Test
+    void shouldRejectInvalidHotelCheckInFormat() throws Exception {
+        UUID hotelId = UUID.randomUUID();
+
+        mockMvc.perform(
+                post("/api/v1/orders")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("""
+                                {
+                                  "bookings": [
+                                    {
+                                      "type": "HOTEL",
+                                      "resourceId": "%s",
+                                      "checkIn": "10-12-2026",
+                                      "checkOut": "2026-12-15",
+                                      "rooms": [
+                                        {
+                                          "category": "Люкс",
+                                          "tariff": "Базовый",
+                                          "price": 8000.00,
+                                          "quantity": 0
+                                        }
+                                      ]
+                                    }
+                                  ]
+                                }
+                                """.formatted(hotelId)))
+                .andExpect(status().isBadRequest())
+                .andExpect(jsonPath("$.status").value(400));
     }
 }

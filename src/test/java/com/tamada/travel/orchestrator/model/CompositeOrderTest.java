@@ -407,22 +407,36 @@ class CompositeOrderTest {
         org.springframework.test.util.ReflectionTestUtils.setField(hotel, "id", stepId);
 
         UUID newHotelResourceId = UUID.randomUUID();
-        HotelRoomRequest roomReq = new HotelRoomRequest("Люкс", "С завтраком", new BigDecimal("8000.00"), "Завтрак включен");
+        HotelRoomRequest roomReq = new HotelRoomRequest(
+                UUID.randomUUID(),
+                null,
+                "Люкс",
+                "С завтраком",
+                "BB",
+                new BigDecimal("8000.00"),
+                2,
+                null,
+                "Завтрак включен"
+        );
 
         order.replaceBookingStep(
                 stepId,
                 newHotelResourceId,
-                new BigDecimal("8000.00"),
+                new BigDecimal("16000.00"),
+                "2026-12-10",
+                "2026-12-15",
                 List.of(roomReq)
         );
 
         assertEquals(newHotelResourceId, hotel.getResourceId());
         assertEquals(BookingStatus.PENDING, hotel.getStatus());
-        assertEquals(new BigDecimal("8000.00"), hotel.getPrice());
-        assertEquals(1, hotel.getRoomsCount());
+        assertEquals("2026-12-10", hotel.getCheckIn());
+        assertEquals("2026-12-15", hotel.getCheckOut());
+        assertEquals(new BigDecimal("16000.00"), hotel.getPrice());
+        assertEquals(2, hotel.getRoomsCount());
 
-        // Base price: 10000 + 8000 = 18000.00
-        assertEquals(new BigDecimal("18000.00"), order.getBasePrice());
+        // Base price: 10000 + 16000 = 26000.00
+        assertEquals(new BigDecimal("26000.00"), order.getBasePrice());
     }
 
     @Test

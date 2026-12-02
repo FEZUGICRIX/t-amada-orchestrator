@@ -21,6 +21,7 @@ import com.tamada.travel.orchestrator.service.sse.OrderSseService;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.springframework.http.HttpMethod;
+import org.springframework.http.HttpStatus;
 import org.springframework.http.MediaType;
 import org.springframework.test.util.ReflectionTestUtils;
 import org.springframework.test.web.client.ExpectedCount;
@@ -44,8 +45,12 @@ import java.util.Optional;
 import java.util.UUID;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertNotNull;
+import static org.junit.jupiter.api.Assertions.assertNull;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.springframework.test.web.client.match.MockRestRequestMatchers.method;
 import static org.springframework.test.web.client.match.MockRestRequestMatchers.requestTo;
+import static org.springframework.test.web.client.response.MockRestResponseCreators.withStatus;
 import static org.springframework.test.web.client.response.MockRestResponseCreators.withSuccess;
 
 /**
@@ -160,7 +165,195 @@ class ParallelSagaExecutionIntegrationTest {
         verifyServices();
     }
 
+    @Test
+    void shouldAttachErrorToActualFailedStepIdWhenTransferFailsInParallelBatch() {
+        UUID flightResource = UUID.randomUUID();
+        UUID hotelResource = UUID.randomUUID();
+        UUID insuranceResource = UUID.randomUUID();
+        UUID transferResource = UUID.randomUUID();
+
+        UUID flightStepId = UUID.randomUUID();
+        UUID hotelStepId = UUID.randomUUID();
+        UUID insuranceStepId = UUID.randomUUID();
+        UUID transferStepId = UUID.randomUUID();
+
+        UUID flightExtId = UUID.randomUUID();
+        UUID hotelExtId = UUID.randomUUID();
+        UUID insuranceExtId = UUID.randomUUID();
+
+        storedOrder = CompositeOrder.create();
+        ReflectionTestUtils.setField(storedOrder, "id", orderId);
+        BookingStep flightStep = storedOrder.addBookingStep(BookingType.FLIGHT, flightResource, new BigDecimal("15000.00"));
+        ReflectionTestUtils.setField(flightStep, "id", flightStepId);
+        BookingStep hotelStep = storedOrder.addBookingStep(BookingType.HOTEL, hotelResource, new BigDecimal("8000.00"));
+        ReflectionTestUtils.setField(hotelStep, "id", hotelStepId);
+        BookingStep insuranceStep = storedOrder.addBookingStep(BookingType.INSURANCE, insuranceResource, new BigDecimal("1200.00"));
+        ReflectionTestUtils.setField(insuranceStep, "id", insuranceStepId);
+        BookingStep transferStep = storedOrder.addBookingStep(BookingType.TRANSFER, transferResource, new BigDecimal("2500.00"));
+        ReflectionTestUtils.setField(transferStep, "id", transferStepId);
+
+        expectBookSuccess(BookingType.FLIGHT, flightResource, flightStepId, flightExtId);
+        expectBookSuccess(BookingType.HOTEL, hotelResource, hotelStepId, hotelExtId);
+        expectBookSuccess(BookingType.INSURANCE, insuranceResource, insuranceStepId, insuranceExtId);
+        expectBookError(BookingType.TRANSFER, HttpStatus.CONFLICT, "Transfer unavailable");
+
+        expectCancelSuccess(BookingType.INSURANCE, insuranceExtId);
+        expectCancelSuccess(BookingType.HOTEL, hotelExtId);
+        expectCancelSuccess(BookingType.FLIGHT, flightExtId);
+
+        CompositeOrder result = orchestrationService.orchestrate(orderId);
+
+        assertEquals(OrderStatus.CANCELLED, result.getStatus());
+
+        assertEquals(BookingStatus.FAILED, transferStep.getStatus());
+        assertEquals("RESOURCE_UNAVAILABLE", transferStep.getErrorCode());
+        assertNotNull(transferStep.getErrorMessage());
+        assertNotNull(transferStep.getUserMessage());
+        assertNotNull(transferStep.getErrorDetails());
+        assertTrue(transferStep.getErrorDetails().contains("/api/v1/transfer/book"));
+
+        // Ошибка не должна попадать на соседние шаги параллельной фазы (например, HOTEL)
+        assertEquals(BookingStatus.CANCELLED, hotelStep.getStatus());
+        assertNull(hotelStep.getErrorCode());
+        assertNull(hotelStep.getErrorMessage());
+        assertNull(hotelStep.getErrorDetails());
+
+        assertEquals(BookingStatus.CANCELLED, insuranceStep.getStatus());
+        assertNull(insuranceStep.getErrorCode());
+        assertEquals(BookingStatus.CANCELLED, flightStep.getStatus());
+
+        var failedHistory = result.getOperationHistory().stream()
+                .filter(h -> "BOOK".equals(h.getOperationType()) && "FAILED".equals(h.getStatus()))
+                .toList();
+        assertEquals(1, failedHistory.size());
+        assertEquals(transferStepId, failedHistory.getFirst().getBookingStep().getId());
+        assertEquals(BookingType.TRANSFER, failedHistory.getFirst().getBookingType());
+
+        verifyServices();
+    }
+
+    @Test
+    void shouldPreserveConfirmedGroundStepsAndAttachErrorToFailedHotelStepId() {
+        orchestrationService.setPartialCompensationEnabled(true);
+
+        UUID flightResource = UUID.randomUUID();
+        UUID hotelResource = UUID.randomUUID();
+        UUID insuranceResource = UUID.randomUUID();
+        UUID transferResource = UUID.randomUUID();
+
+        UUID flightStepId = UUID.randomUUID();
+        UUID hotelStepId = UUID.randomUUID();
+        UUID insuranceStepId = UUID.randomUUID();
+        UUID transferStepId = UUID.randomUUID();
+
+        UUID flightExtId = UUID.randomUUID();
+        UUID insuranceExtId = UUID.randomUUID();
+        UUID transferExtId = UUID.randomUUID();
+
+        storedOrder = CompositeOrder.create();
+        ReflectionTestUtils.setField(storedOrder, "id", orderId);
+        BookingStep flightStep = storedOrder.addBookingStep(BookingType.FLIGHT, flightResource, new BigDecimal("15000.00"));
+        ReflectionTestUtils.setField(flightStep, "id", flightStepId);
+        BookingStep hotelStep = storedOrder.addBookingStep(BookingType.HOTEL, hotelResource, new BigDecimal("8000.00"));
+        ReflectionTestUtils.setField(hotelStep, "id", hotelStepId);
+        BookingStep insuranceStep = storedOrder.addBookingStep(BookingType.INSURANCE, insuranceResource, new BigDecimal("1200.00"));
+        ReflectionTestUtils.setField(insuranceStep, "id", insuranceStepId);
+        BookingStep transferStep = storedOrder.addBookingStep(BookingType.TRANSFER, transferResource, new BigDecimal("2500.00"));
+        ReflectionTestUtils.setField(transferStep, "id", transferStepId);
+
+        expectBookSuccess(BookingType.FLIGHT, flightResource, flightStepId, flightExtId);
+        expectBookError(BookingType.HOTEL, HttpStatus.CONFLICT, "No rooms available");
+        expectBookSuccess(BookingType.INSURANCE, insuranceResource, insuranceStepId, insuranceExtId);
+        expectBookSuccess(BookingType.TRANSFER, transferResource, transferStepId, transferExtId);
+
+        CompositeOrder result = orchestrationService.orchestrate(orderId);
+
+        assertEquals(OrderStatus.FAILED, result.getStatus());
+        assertEquals(BookingStatus.FAILED, hotelStep.getStatus());
+        assertEquals("RESOURCE_UNAVAILABLE", hotelStep.getErrorCode());
+        assertTrue(hotelStep.getErrorDetails().contains("/api/v1/hotel/book"));
+
+        assertEquals(BookingStatus.CONFIRMED, flightStep.getStatus());
+        assertEquals(BookingStatus.CONFIRMED, insuranceStep.getStatus());
+        assertEquals(BookingStatus.CONFIRMED, transferStep.getStatus());
+        assertNull(insuranceStep.getErrorCode());
+        assertNull(transferStep.getErrorCode());
+
+        var failedHistory = result.getOperationHistory().stream()
+                .filter(h -> "BOOK".equals(h.getOperationType()) && "FAILED".equals(h.getStatus()))
+                .toList();
+        assertEquals(1, failedHistory.size());
+        assertEquals(hotelStepId, failedHistory.getFirst().getBookingStep().getId());
+
+        verifyServices();
+    }
+
+    @Test
+    void shouldAttachDistinctErrorsToEachFailedStepIdWhenMultipleParallelStepsFail() {
+        UUID flightResource = UUID.randomUUID();
+        UUID hotelResource = UUID.randomUUID();
+        UUID insuranceResource = UUID.randomUUID();
+        UUID transferResource = UUID.randomUUID();
+
+        UUID flightStepId = UUID.randomUUID();
+        UUID hotelStepId = UUID.randomUUID();
+        UUID insuranceStepId = UUID.randomUUID();
+        UUID transferStepId = UUID.randomUUID();
+
+        UUID flightExtId = UUID.randomUUID();
+        UUID insuranceExtId = UUID.randomUUID();
+
+        storedOrder = CompositeOrder.create();
+        ReflectionTestUtils.setField(storedOrder, "id", orderId);
+        BookingStep flightStep = storedOrder.addBookingStep(BookingType.FLIGHT, flightResource, new BigDecimal("15000.00"));
+        ReflectionTestUtils.setField(flightStep, "id", flightStepId);
+        BookingStep hotelStep = storedOrder.addBookingStep(BookingType.HOTEL, hotelResource, new BigDecimal("8000.00"));
+        ReflectionTestUtils.setField(hotelStep, "id", hotelStepId);
+        BookingStep insuranceStep = storedOrder.addBookingStep(BookingType.INSURANCE, insuranceResource, new BigDecimal("1200.00"));
+        ReflectionTestUtils.setField(insuranceStep, "id", insuranceStepId);
+        BookingStep transferStep = storedOrder.addBookingStep(BookingType.TRANSFER, transferResource, new BigDecimal("2500.00"));
+        ReflectionTestUtils.setField(transferStep, "id", transferStepId);
+
+        expectBookSuccess(BookingType.FLIGHT, flightResource, flightStepId, flightExtId);
+        expectBookError(BookingType.HOTEL, HttpStatus.CONFLICT, "No rooms available");
+        expectBookSuccess(BookingType.INSURANCE, insuranceResource, insuranceStepId, insuranceExtId);
+        expectBookError(BookingType.TRANSFER, HttpStatus.BAD_REQUEST, "Invalid route");
+
+        expectCancelSuccess(BookingType.INSURANCE, insuranceExtId);
+        expectCancelSuccess(BookingType.FLIGHT, flightExtId);
+
+        CompositeOrder result = orchestrationService.orchestrate(orderId);
+
+        assertEquals(OrderStatus.CANCELLED, result.getStatus());
+
+        assertEquals(BookingStatus.FAILED, hotelStep.getStatus());
+        assertEquals("RESOURCE_UNAVAILABLE", hotelStep.getErrorCode());
+        assertTrue(hotelStep.getErrorDetails().contains("/api/v1/hotel/book"));
+
+        assertEquals(BookingStatus.FAILED, transferStep.getStatus());
+        assertEquals("VALIDATION_ERROR", transferStep.getErrorCode());
+        assertTrue(transferStep.getErrorDetails().contains("/api/v1/transfer/book"));
+
+        assertEquals(BookingStatus.CANCELLED, insuranceStep.getStatus());
+        assertEquals(BookingStatus.CANCELLED, flightStep.getStatus());
+
+        var failedHistory = result.getOperationHistory().stream()
+                .filter(h -> "BOOK".equals(h.getOperationType()) && "FAILED".equals(h.getStatus()))
+                .toList();
+        assertEquals(2, failedHistory.size());
+        assertTrue(failedHistory.stream().anyMatch(h -> hotelStepId.equals(h.getBookingStep().getId())
+                && "RESOURCE_UNAVAILABLE".equals(h.getErrorCode())));
+        assertTrue(failedHistory.stream().anyMatch(h -> transferStepId.equals(h.getBookingStep().getId())
+                && "VALIDATION_ERROR".equals(h.getErrorCode())));
+
+        verifyServices();
+    }
+
     private void expectBookSuccess(BookingType type, UUID resourceId, UUID stepId) {
+        expectBookSuccess(type, resourceId, stepId, UUID.randomUUID());
+    }
+
+    private void expectBookSuccess(BookingType type, UUID resourceId, UUID stepId, UUID externalBookingId) {
         ExternalServiceMock mock = services.get(type);
         mock.server.expect(ExpectedCount.once(), requestTo(mock.baseUrl + "/api/v1/" + type.name().toLowerCase() + "/book"))
                 .andExpect(method(HttpMethod.POST))
@@ -172,7 +365,39 @@ class ParallelSagaExecutionIntegrationTest {
                           "bookingReference": "%s",
                           "status": "CONFIRMED"
                         }
-                        """.formatted(UUID.randomUUID(), resourceId, stepId),
+                        """.formatted(externalBookingId, resourceId, stepId),
+                        MediaType.APPLICATION_JSON));
+    }
+
+    private void expectBookError(BookingType type, HttpStatus status, String message) {
+        ExternalServiceMock mock = services.get(type);
+        mock.server.expect(ExpectedCount.once(), requestTo(mock.baseUrl + "/api/v1/" + type.name().toLowerCase() + "/book"))
+                .andExpect(method(HttpMethod.POST))
+                .andRespond(withStatus(status)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .body("""
+                                {
+                                  "statusCode": %d,
+                                  "error": "%s",
+                                  "message": "%s",
+                                  "path": "/api/v1/%s/book",
+                                  "timestamp": "2026-12-01T10:00:00Z"
+                                }
+                                """.formatted(status.value(), status.getReasonPhrase(), message, type.name().toLowerCase())));
+    }
+
+    private void expectCancelSuccess(BookingType type, UUID externalBookingId) {
+        ExternalServiceMock mock = services.get(type);
+        mock.server.expect(ExpectedCount.once(), requestTo(mock.baseUrl + "/api/v1/" + type.name().toLowerCase() + "/cancel"))
+                .andExpect(method(HttpMethod.POST))
+                .andRespond(withSuccess(
+                        """
+                        {
+                          "id": "%s",
+                          "status": "CANCELLED",
+                          "timestamp": "2026-12-01T10:05:00Z"
+                        }
+                        """.formatted(externalBookingId),
                         MediaType.APPLICATION_JSON));
     }
 

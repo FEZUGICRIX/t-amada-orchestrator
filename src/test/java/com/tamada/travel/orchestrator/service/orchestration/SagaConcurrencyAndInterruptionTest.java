@@ -6,6 +6,8 @@ import com.tamada.travel.orchestrator.client.dto.BookingRequest;
 import com.tamada.travel.orchestrator.client.dto.BookingResponse;
 import com.tamada.travel.orchestrator.client.dto.CancelBookingRequest;
 import com.tamada.travel.orchestrator.client.dto.CancelBookingResponse;
+import com.tamada.travel.orchestrator.dto.HotelRoomRequest;
+import com.tamada.travel.orchestrator.dto.ReplaceHotelRequest;
 import com.tamada.travel.orchestrator.exception.InvalidStateTransitionException;
 import com.tamada.travel.orchestrator.model.BookingStatus;
 import com.tamada.travel.orchestrator.model.BookingStep;
@@ -13,8 +15,11 @@ import com.tamada.travel.orchestrator.model.BookingType;
 import com.tamada.travel.orchestrator.model.CompositeOrder;
 import com.tamada.travel.orchestrator.repository.CompositeOrderRepository;
 import com.tamada.travel.orchestrator.service.BookingOrchestrationService;
+import com.tamada.travel.orchestrator.service.CompositeOrderService;
 import com.tamada.travel.orchestrator.service.error.StepErrorMapper;
 import com.tamada.travel.orchestrator.service.error.UserErrorMessageResolver;
+import com.tamada.travel.orchestrator.service.mapper.OrderMapper;
+import com.tamada.travel.orchestrator.service.validation.OrderValidator;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.springframework.test.util.ReflectionTestUtils;
@@ -26,6 +31,7 @@ import org.springframework.transaction.support.TransactionTemplate;
 import tools.jackson.databind.json.JsonMapper;
 
 import java.lang.reflect.Proxy;
+import java.math.BigDecimal;
 import java.time.Instant;
 import java.util.ArrayList;
 import java.util.List;
@@ -43,6 +49,8 @@ class SagaConcurrencyAndInterruptionTest {
     private final UUID orderId = UUID.randomUUID();
     private CompositeOrder storedOrder;
     private BookingOrchestrationService service;
+    private CompositeOrderService orderService;
+    private SagaLock sharedLock;
     private SlowMockBookingClient mockFlightClient;
 
     @BeforeEach
@@ -50,23 +58,25 @@ class SagaConcurrencyAndInterruptionTest {
         mockFlightClient = new SlowMockBookingClient(BookingType.FLIGHT);
         BookingClientRegistry registry = new BookingClientRegistry(List.of(mockFlightClient));
         TransactionTemplate transactionTemplate = new TransactionTemplate(new NoOpTransactionManager());
+        JsonMapper jsonMapper = JsonMapper.builder().build();
 
         CompositeOrderRepository repository = createRepository();
         StepResponseValidator validator = new StepResponseValidator();
         UserErrorMessageResolver errorResolver = new UserErrorMessageResolver();
-        StepErrorMapper stepErrorMapper = new StepErrorMapper(errorResolver, JsonMapper.builder().build());
+        StepErrorMapper stepErrorMapper = new StepErrorMapper(errorResolver, jsonMapper);
         StepExecutor stepExecutor = new StepExecutor(registry, validator, repository, transactionTemplate);
         SagaCompensator compensator = new SagaCompensator(
                 registry, validator, repository, transactionTemplate,
                 errorResolver, null, stepErrorMapper, null, null, null
         );
+        sharedLock = new SagaExecutionLock();
 
         service = new BookingOrchestrationService(
                 repository,
                 transactionTemplate,
                 stepExecutor,
                 compensator,
-                new SagaExecutionLock(),
+                sharedLock,
                 errorResolver,
                 null,
                 stepErrorMapper,
@@ -77,6 +87,20 @@ class SagaConcurrencyAndInterruptionTest {
                 Runnable::run
         );
         service.setPartialCompensationEnabled(false);
+
+        orderService = new CompositeOrderService(
+                repository,
+                service,
+                null,
+                new OrderValidator(),
+                new OrderMapper(jsonMapper),
+                null,
+                null,
+                Runnable::run,
+                compensator,
+                sharedLock,
+                transactionTemplate
+        );
     }
 
     @Test
@@ -157,6 +181,109 @@ class SagaConcurrencyAndInterruptionTest {
         thread1.join(2000);
 
         assertTrue(cancelRejected.get(), "Вызов cancel во время выполнения start должен быть отклонен");
+    }
+
+    @Test
+    void shouldRejectReplaceHotelAndCancelStepWhileStartIsRunningOnSameOrder() throws Exception {
+        CompositeOrder order = createOrder(BookingType.FLIGHT, BookingType.HOTEL);
+        UUID hotelStepId = order.getBookingSteps().get(1).getId();
+        mockFlightClient.setDelayMillis(500);
+
+        CountDownLatch startEntered = new CountDownLatch(1);
+        AtomicBoolean replaceHotelRejected = new AtomicBoolean(false);
+        AtomicBoolean cancelStepRejected = new AtomicBoolean(false);
+        AtomicBoolean startAsyncRejected = new AtomicBoolean(false);
+
+        Thread startThread = new Thread(() -> {
+            startEntered.countDown();
+            orderService.startOrder(orderId);
+        });
+
+        startThread.start();
+        assertTrue(startEntered.await(1, TimeUnit.SECONDS));
+        Thread.sleep(50);
+
+        Thread replaceThread = new Thread(() -> {
+            try {
+                orderService.replaceHotel(orderId, new ReplaceHotelRequest(
+                        UUID.randomUUID(),
+                        new BigDecimal("7000.00"),
+                        "2026-12-10",
+                        "2026-12-15",
+                        List.of(new HotelRoomRequest("Стандарт", "Базовый", new BigDecimal("7000.00")))
+                ));
+            } catch (InvalidStateTransitionException ex) {
+                if (ex.getMessage().contains("currently locked")) {
+                    replaceHotelRejected.set(true);
+                }
+            }
+        });
+
+        Thread cancelStepThread = new Thread(() -> {
+            try {
+                orderService.cancelStep(orderId, hotelStepId);
+            } catch (InvalidStateTransitionException ex) {
+                if (ex.getMessage().contains("currently locked")) {
+                    cancelStepRejected.set(true);
+                }
+            }
+        });
+
+        Thread startAsyncThread = new Thread(() -> {
+            try {
+                orderService.startOrderAsync(orderId);
+            } catch (InvalidStateTransitionException ex) {
+                if (ex.getMessage().contains("currently locked")) {
+                    startAsyncRejected.set(true);
+                }
+            }
+        });
+
+        replaceThread.start();
+        cancelStepThread.start();
+        startAsyncThread.start();
+        replaceThread.join(2000);
+        cancelStepThread.join(2000);
+        startAsyncThread.join(2000);
+        startThread.join(2000);
+
+        assertTrue(replaceHotelRejected.get(), "replaceHotel во время /start должен отклоняться единой SagaLock");
+        assertTrue(cancelStepRejected.get(), "cancelStep во время /start должен отклоняться единой SagaLock");
+        assertTrue(startAsyncRejected.get(), "startOrderAsync во время /start должен отклоняться единой SagaLock");
+    }
+
+    @Test
+    void shouldRejectStartWhileSharedLockIsHeldByStepMutation() throws Exception {
+        createOrder(BookingType.FLIGHT, BookingType.HOTEL);
+
+        CountDownLatch lockHeld = new CountDownLatch(1);
+        CountDownLatch releaseLock = new CountDownLatch(1);
+        AtomicBoolean startRejected = new AtomicBoolean(false);
+
+        Thread holderThread = new Thread(() -> sharedLock.executeWithLock(orderId, () -> {
+            lockHeld.countDown();
+            try {
+                releaseLock.await(2, TimeUnit.SECONDS);
+            } catch (InterruptedException ignored) {
+            }
+            return null;
+        }));
+
+        holderThread.start();
+        assertTrue(lockHeld.await(1, TimeUnit.SECONDS));
+
+        try {
+            orderService.startOrder(orderId);
+        } catch (InvalidStateTransitionException ex) {
+            if (ex.getMessage().contains("currently locked")) {
+                startRejected.set(true);
+            }
+        } finally {
+            releaseLock.countDown();
+            holderThread.join(2000);
+        }
+
+        assertTrue(startRejected.get(), "/start должен отклоняться, пока единая SagaLock занята операцией над шагом");
     }
 
     private CompositeOrder createOrder(BookingType... types) {

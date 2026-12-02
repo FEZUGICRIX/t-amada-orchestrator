@@ -23,6 +23,7 @@ import com.tamada.travel.orchestrator.service.sse.OrderSseService;
 import com.tamada.travel.orchestrator.service.validation.OrderValidator;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.beans.factory.annotation.Qualifier;
 import org.springframework.data.domain.Page;
 import org.springframework.data.domain.Pageable;
@@ -30,6 +31,7 @@ import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 import org.springframework.transaction.support.TransactionSynchronization;
 import org.springframework.transaction.support.TransactionSynchronizationManager;
+import org.springframework.transaction.support.TransactionTemplate;
 import org.springframework.web.servlet.mvc.method.annotation.SseEmitter;
 
 import java.math.BigDecimal;
@@ -61,6 +63,7 @@ public class CompositeOrderService {
     private final Executor sagaTaskExecutor;
     private final SagaCompensator compensator;
     private final SagaLock sagaLock;
+    private final TransactionTemplate transactionTemplate;
 
     public CompositeOrderService(
             CompositeOrderRepository repository,
@@ -74,6 +77,35 @@ public class CompositeOrderService {
             SagaCompensator compensator,
             SagaLock sagaLock
     ) {
+        this(
+                repository,
+                orchestrationService,
+                outboxService,
+                validator,
+                orderMapper,
+                historyRepository,
+                sseService,
+                sagaTaskExecutor,
+                compensator,
+                sagaLock,
+                null
+        );
+    }
+
+    @Autowired
+    public CompositeOrderService(
+            CompositeOrderRepository repository,
+            BookingOrchestrationService orchestrationService,
+            OutboxService outboxService,
+            OrderValidator validator,
+            OrderMapper orderMapper,
+            OrderOperationHistoryRepository historyRepository,
+            OrderSseService sseService,
+            @Qualifier("sagaTaskExecutor") Executor sagaTaskExecutor,
+            SagaCompensator compensator,
+            SagaLock sagaLock,
+            TransactionTemplate transactionTemplate
+    ) {
         this.repository = repository;
         this.orchestrationService = orchestrationService;
         this.outboxService = outboxService;
@@ -84,6 +116,7 @@ public class CompositeOrderService {
         this.sagaTaskExecutor = sagaTaskExecutor;
         this.compensator = compensator;
         this.sagaLock = sagaLock;
+        this.transactionTemplate = transactionTemplate;
     }
 
     @Transactional
@@ -245,9 +278,8 @@ public class CompositeOrderService {
         return orderMapper.toResponse(order);
     }
 
-    @Transactional
     public OrderResponse startOrderAsync(UUID id) {
-        return withLock(id, () -> {
+        OrderResponse response = withLock(id, () -> inTransaction(() -> {
             CompositeOrder order = repository.findById(id)
                     .orElseThrow(() -> new OrderNotFoundException(id));
 
@@ -273,21 +305,23 @@ public class CompositeOrderService {
                 outboxService.saveOrderProcessingEvent(savedOrder);
             }
 
-            runAfterCommit(() -> {
-                if (sseService != null) {
-                    sseService.publishOrderStatus(id, OrderStatus.PROCESSING);
-                }
-                CompletableFuture.runAsync(() -> {
-                    try {
-                        orchestrationService.recover(id);
-                    } catch (Exception e) {
-                        log.error("Async saga execution failed for order id={}: {}", id, e.getMessage(), e);
-                    }
-                }, sagaTaskExecutor);
-            });
-
             return orderMapper.toResponse(savedOrder);
+        }));
+
+        runAfterCommit(() -> {
+            if (sseService != null) {
+                sseService.publishOrderStatus(id, OrderStatus.PROCESSING);
+            }
+            CompletableFuture.runAsync(() -> {
+                try {
+                    orchestrationService.recover(id);
+                } catch (Exception e) {
+                    log.error("Async saga execution failed for order id={}: {}", id, e.getMessage(), e);
+                }
+            }, sagaTaskExecutor);
         });
+
+        return response;
     }
 
     public OrderResponse recoverOrder(UUID id) {
@@ -338,54 +372,63 @@ public class CompositeOrderService {
         validator.validateBookingStep(request);
 
         return withLock(orderId, () -> {
-            CompositeOrder order = repository.findById(orderId)
-                    .orElseThrow(() -> new OrderNotFoundException(orderId));
+            StepModificationTarget target = inTransaction(() -> resolveModificationTarget(orderId, stepId, type, request));
 
-            if (order.getStatus() == OrderStatus.PROCESSING
-                    || order.getStatus() == OrderStatus.CANCELLED
-                    || order.getStatus() == OrderStatus.CANCELLING) {
-                throw new InvalidStateTransitionException(
-                        "Cannot modify order in status " + order.getStatus()
-                );
-            }
-
-            BookingStep step;
-            if (stepId != null) {
-                step = order.findBookingStep(stepId)
-                        .orElseThrow(() -> new InvalidStateTransitionException("Booking step not found: " + stepId));
-            } else if (type != null) {
-                step = order.getBookingSteps().stream()
-                        .filter(s -> s.getType() == type)
-                        .findFirst()
-                        .orElseThrow(() -> new InvalidBookingDataException("Order does not contain a " + type + " booking step"));
-            } else {
-                step = order.getBookingSteps().stream()
-                        .filter(s -> s.getType() == request.type())
-                        .findFirst()
-                        .orElseThrow(() -> new InvalidBookingDataException("Order does not contain a " + request.type() + " booking step"));
-            }
-
-            boolean isHotel = step.getType() == BookingType.HOTEL;
-            final UUID targetStepId = step.getId();
-
-            if ((step.getStatus() == BookingStatus.CONFIRMED
-                    || (step.getStatus() == BookingStatus.AWAITING_PRICE_CONFIRMATION
-                    && step.getExternalId() != null && !step.getExternalId().isBlank()))
-                    && compensator != null) {
-                String compReason = isHotel ? "Замена отеля на альтернативный" : "Модификация шага бронирования";
-                String compUserMsg = isHotel
+            if (target.needsCompensation() && compensator != null) {
+                String compReason = target.isHotel() ? "Замена отеля на альтернативный" : "Модификация шага бронирования";
+                String compUserMsg = target.isHotel()
                         ? "Бронирование отеля отменено пользователем для выбора альтернативного отеля."
                         : "Бронирование услуги отменено пользователем для модификации шага.";
 
-                compensator.compensateSingleStep(orderId, targetStepId, compReason, compUserMsg);
+                compensator.compensateSingleStep(orderId, target.stepId(), compReason, compUserMsg);
             }
 
-            return applyStepModification(orderId, targetStepId, isHotel, request);
+            return inTransaction(() -> applyStepModification(orderId, target.stepId(), target.isHotel(), request));
         });
     }
 
-    @Transactional
-    public OrderResponse applyStepModification(UUID orderId, UUID targetStepId, boolean isHotel, CreateBookingStepRequest request) {
+    private StepModificationTarget resolveModificationTarget(
+            UUID orderId,
+            UUID stepId,
+            BookingType type,
+            CreateBookingStepRequest request
+    ) {
+        CompositeOrder order = repository.findById(orderId)
+                .orElseThrow(() -> new OrderNotFoundException(orderId));
+
+        if (order.getStatus() == OrderStatus.PROCESSING
+                || order.getStatus() == OrderStatus.CANCELLED
+                || order.getStatus() == OrderStatus.CANCELLING) {
+            throw new InvalidStateTransitionException(
+                    "Cannot modify order in status " + order.getStatus()
+            );
+        }
+
+        BookingStep step;
+        if (stepId != null) {
+            step = order.findBookingStep(stepId)
+                    .orElseThrow(() -> new InvalidStateTransitionException("Booking step not found: " + stepId));
+        } else if (type != null) {
+            step = order.getBookingSteps().stream()
+                    .filter(s -> s.getType() == type)
+                    .findFirst()
+                    .orElseThrow(() -> new InvalidBookingDataException("Order does not contain a " + type + " booking step"));
+        } else {
+            step = order.getBookingSteps().stream()
+                    .filter(s -> s.getType() == request.type())
+                    .findFirst()
+                    .orElseThrow(() -> new InvalidBookingDataException("Order does not contain a " + request.type() + " booking step"));
+        }
+
+        boolean isHotel = step.getType() == BookingType.HOTEL;
+        boolean needsCompensation = step.getStatus() == BookingStatus.CONFIRMED
+                || (step.getStatus() == BookingStatus.AWAITING_PRICE_CONFIRMATION
+                && step.getExternalId() != null && !step.getExternalId().isBlank());
+
+        return new StepModificationTarget(step.getId(), isHotel, needsCompensation);
+    }
+
+    private OrderResponse applyStepModification(UUID orderId, UUID targetStepId, boolean isHotel, CreateBookingStepRequest request) {
         CompositeOrder order = repository.findById(orderId)
                 .orElseThrow(() -> new OrderNotFoundException(orderId));
         BookingStep step = order.findBookingStep(targetStepId)
@@ -498,60 +541,74 @@ public class CompositeOrderService {
 
     public OrderResponse cancelStep(UUID orderId, UUID stepId) {
         return withLock(orderId, () -> {
-            CompositeOrder order = repository.findById(orderId)
-                    .orElseThrow(() -> new OrderNotFoundException(orderId));
+            StepCancellationTarget target = inTransaction(() -> resolveCancellationTarget(orderId, stepId));
 
-            if (order.getStatus() == OrderStatus.PROCESSING
-                    || order.getStatus() == OrderStatus.CANCELLED
-                    || order.getStatus() == OrderStatus.CANCELLING) {
-                throw new InvalidStateTransitionException(
-                        "Cannot cancel step for order in status " + order.getStatus()
-                );
-            }
-
-            BookingStep step = order.findBookingStep(stepId)
-                    .orElseThrow(() -> new InvalidStateTransitionException("Booking step not found: " + stepId));
-
-            if ((step.getStatus() == BookingStatus.CONFIRMED
-                    || step.getStatus() == BookingStatus.AWAITING_PRICE_CONFIRMATION)
-                    && compensator != null) {
+            if (target.requiresCompensator()) {
                 compensator.compensateSingleStep(
                         orderId,
-                        step.getId(),
+                        target.stepId(),
                         "Частичная отмена шага пользователем",
-                        "Услуга (" + step.getType() + ") успешно отменена пользователем."
+                        "Услуга (" + target.stepType() + ") успешно отменена пользователем."
                 );
                 // Перечитываем актуальное состояние заказа из БД вместо повторного сохранения устаревшего detached entity
-                CompositeOrder refreshed = repository.findById(orderId)
-                        .orElseThrow(() -> new OrderNotFoundException(orderId));
-                if (needsPostStepCancelSync(refreshed, step.getType())) {
-                    return syncOrderAfterStepCancellation(orderId, step.getType());
-                }
-                initializeAssociations(refreshed);
-                return orderMapper.toResponse(refreshed);
-            } else if (step.getStatus() == BookingStatus.PENDING
-                    || step.getStatus() == BookingStatus.FAILED
-                    || step.getStatus() == BookingStatus.AWAITING_PRICE_CONFIRMATION) {
-                return applyCancelSkippedStep(orderId, stepId);
-            } else {
-                throw new InvalidStateTransitionException("Cannot cancel step in status " + step.getStatus());
+                return inTransaction(() -> {
+                    CompositeOrder refreshed = repository.findById(orderId)
+                            .orElseThrow(() -> new OrderNotFoundException(orderId));
+                    if (needsPostStepCancelSync(refreshed, target.stepType())) {
+                        return syncOrderAfterStepCancellation(refreshed, target.stepType());
+                    }
+                    initializeAssociations(refreshed);
+                    return orderMapper.toResponse(refreshed);
+                });
             }
+
+            return inTransaction(() -> applyCancelSkippedStep(orderId, target.stepId()));
         });
     }
 
-    @Transactional
-    public OrderResponse applyCancelSkippedStep(UUID orderId, UUID stepId) {
+    private StepCancellationTarget resolveCancellationTarget(UUID orderId, UUID stepId) {
+        CompositeOrder order = repository.findById(orderId)
+                .orElseThrow(() -> new OrderNotFoundException(orderId));
+
+        if (order.getStatus() == OrderStatus.PROCESSING
+                || order.getStatus() == OrderStatus.CANCELLED
+                || order.getStatus() == OrderStatus.CANCELLING) {
+            throw new InvalidStateTransitionException(
+                    "Cannot cancel step for order in status " + order.getStatus()
+            );
+        }
+
+        BookingStep step = order.findBookingStep(stepId)
+                .orElseThrow(() -> new InvalidStateTransitionException("Booking step not found: " + stepId));
+
+        if (step.getStatus() == BookingStatus.CONFIRMED
+                || step.getStatus() == BookingStatus.AWAITING_PRICE_CONFIRMATION) {
+            if (compensator != null) {
+                return new StepCancellationTarget(step.getId(), step.getType(), true);
+            }
+            if (step.getStatus() == BookingStatus.AWAITING_PRICE_CONFIRMATION) {
+                return new StepCancellationTarget(step.getId(), step.getType(), false);
+            }
+            throw new InvalidStateTransitionException("Cannot cancel step in status " + step.getStatus());
+        }
+
+        if (step.getStatus() == BookingStatus.PENDING || step.getStatus() == BookingStatus.FAILED) {
+            return new StepCancellationTarget(step.getId(), step.getType(), false);
+        }
+
+        throw new InvalidStateTransitionException("Cannot cancel step in status " + step.getStatus());
+    }
+
+    private OrderResponse applyCancelSkippedStep(UUID orderId, UUID stepId) {
         CompositeOrder order = repository.findById(orderId)
                 .orElseThrow(() -> new OrderNotFoundException(orderId));
         BookingStep step = order.findBookingStep(stepId)
                 .orElseThrow(() -> new InvalidStateTransitionException("Booking step not found: " + stepId));
 
-        step.cancelPendingOrFailed("Отменено пользователем", "Услуга отменена пользователем.");
-        if (step.getType() == BookingType.FLIGHT || step.getType() == BookingType.HOTEL) {
-            recalculatePendingInsuranceIfPresent(order);
-        }
-        order.recalculatePricing();
-        order.refreshStatusAfterStepResolution();
+        String reason = "Отменено пользователем";
+        String userMessage = "Услуга отменена пользователем.";
+        step.cancelPendingOrFailed(reason, userMessage);
+        recalculateAndSyncOrder(order, step.getType());
         order.recordOperation(
                 step,
                 step.getType(),
@@ -562,26 +619,35 @@ public class CompositeOrderService {
                 null,
                 "Услуга (" + step.getType() + ") отменена пользователем.",
                 null,
-                "Отменено пользователем"
+                reason
         );
 
+        CompositeOrder saved = repository.save(order);
+        initializeAssociations(saved);
+
+        final BookingType cancelledType = step.getType();
+        runAfterCommit(() -> {
+            if (sseService != null) {
+                sseService.publishStepCancelled(orderId, stepId, cancelledType, BookingStatus.CANCELLED, reason, userMessage);
+            }
+        });
+
+        return orderMapper.toResponse(saved);
+    }
+
+    private OrderResponse syncOrderAfterStepCancellation(CompositeOrder order, BookingType cancelledStepType) {
+        recalculateAndSyncOrder(order, cancelledStepType);
         CompositeOrder saved = repository.save(order);
         initializeAssociations(saved);
         return orderMapper.toResponse(saved);
     }
 
-    @Transactional
-    protected OrderResponse syncOrderAfterStepCancellation(UUID orderId, BookingType cancelledStepType) {
-        CompositeOrder order = repository.findById(orderId)
-                .orElseThrow(() -> new OrderNotFoundException(orderId));
-        if (cancelledStepType == BookingType.FLIGHT || cancelledStepType == BookingType.HOTEL) {
+    private void recalculateAndSyncOrder(CompositeOrder order, BookingType stepType) {
+        if (stepType == BookingType.FLIGHT || stepType == BookingType.HOTEL) {
             recalculatePendingInsuranceIfPresent(order);
         }
         order.recalculatePricing();
         order.refreshStatusAfterStepResolution();
-        CompositeOrder saved = repository.save(order);
-        initializeAssociations(saved);
-        return orderMapper.toResponse(saved);
     }
 
     private boolean needsPostStepCancelSync(CompositeOrder order, BookingType cancelledStepType) {
@@ -612,6 +678,13 @@ public class CompositeOrderService {
                         insuranceStep.updateInsurancePricing(newDuration, newPrice);
                     }
                 });
+    }
+
+    private <T> T inTransaction(Supplier<T> action) {
+        if (transactionTemplate != null) {
+            return Objects.requireNonNull(transactionTemplate.execute(status -> action.get()));
+        }
+        return action.get();
     }
 
     private <T> T withLock(UUID orderId, Supplier<T> action) {
@@ -649,5 +722,11 @@ public class CompositeOrderService {
         if (order.getOperationHistory() != null) {
             order.getOperationHistory().size();
         }
+    }
+
+    private record StepModificationTarget(UUID stepId, boolean isHotel, boolean needsCompensation) {
+    }
+
+    private record StepCancellationTarget(UUID stepId, BookingType stepType, boolean requiresCompensator) {
     }
 }

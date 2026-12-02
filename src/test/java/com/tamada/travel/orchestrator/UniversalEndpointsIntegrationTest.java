@@ -112,12 +112,13 @@ class UniversalEndpointsIntegrationTest {
                 registry, validator, repository, txTemplate, errorResolver, sseService, stepErrorMapper, null, null, null
         );
 
+        SagaExecutionLock sagaLock = new SagaExecutionLock();
         BookingOrchestrationService orchestrationService = new BookingOrchestrationService(
                 repository,
                 txTemplate,
                 stepExecutor,
                 compensator,
-                new SagaExecutionLock(),
+                sagaLock,
                 errorResolver,
                 sseService,
                 stepErrorMapper,
@@ -139,7 +140,8 @@ class UniversalEndpointsIntegrationTest {
                 sseService,
                 Runnable::run,
                 compensator,
-                null
+                sagaLock,
+                txTemplate
         );
 
         CompositeOrderController controller = new CompositeOrderController(orderService);
@@ -255,6 +257,7 @@ class UniversalEndpointsIntegrationTest {
                                 }
                                 """.formatted(transferStepId)))
                 .andExpect(status().isOk())
+                .andExpect(jsonPath("$.bookingSteps[1].status").value("CANCELLED"))
                 .andExpect(jsonPath("$.bookingSteps[1].cancellationReason").value("Отменено пользователем"));
     }
 

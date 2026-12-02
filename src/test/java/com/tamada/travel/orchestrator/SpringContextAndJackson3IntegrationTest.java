@@ -3,16 +3,23 @@ package com.tamada.travel.orchestrator;
 import com.tamada.travel.orchestrator.client.dto.BookingResponse;
 import com.tamada.travel.orchestrator.config.SecurityProperties;
 import com.tamada.travel.orchestrator.dto.BookingStepResponse;
+import com.tamada.travel.orchestrator.dto.CreateBookingStepRequest;
 import com.tamada.travel.orchestrator.dto.CreateOrderRequest;
+import com.tamada.travel.orchestrator.dto.HotelRoomRequest;
 import com.tamada.travel.orchestrator.dto.OrderResponse;
+import com.tamada.travel.orchestrator.dto.PassengerRequest;
+import com.tamada.travel.orchestrator.dto.ReplaceHotelRequest;
 import com.tamada.travel.orchestrator.dto.error.ErrorResponse;
 import com.tamada.travel.orchestrator.dto.error.StepErrorDetailsResponse;
 import com.tamada.travel.orchestrator.dto.outbox.OrderCreatedOutboxPayload;
 import com.tamada.travel.orchestrator.model.BookingStatus;
 import com.tamada.travel.orchestrator.model.BookingType;
+import com.tamada.travel.orchestrator.model.CompositeOrder;
 import com.tamada.travel.orchestrator.model.DocumentType;
 import com.tamada.travel.orchestrator.model.OrderStatus;
 import com.tamada.travel.orchestrator.model.PassengerType;
+import com.tamada.travel.orchestrator.repository.CompositeOrderRepository;
+import com.tamada.travel.orchestrator.service.CompositeOrderService;
 import com.tamada.travel.orchestrator.service.error.StepErrorMapper;
 import com.tamada.travel.orchestrator.service.orchestration.DistributedSagaLock;
 import com.tamada.travel.orchestrator.service.orchestration.SagaLock;
@@ -61,6 +68,12 @@ class SpringContextAndJackson3IntegrationTest {
 
     @Autowired
     private StepErrorMapper stepErrorMapper;
+
+    @Autowired
+    private CompositeOrderService compositeOrderService;
+
+    @Autowired
+    private CompositeOrderRepository compositeOrderRepository;
 
     @Test
     void shouldWireDiBeansWithoutAmbiguityOrJackson2ObjectMapperBean() {
@@ -173,5 +186,53 @@ class SpringContextAndJackson3IntegrationTest {
         ErrorResponse errorResponse = new ErrorResponse(createdAt, 404, "Not Found", "Missing", "/api/v1/orders/1", null);
         String errorJson = jsonMapper.writeValueAsString(errorResponse);
         assertEquals("2026-10-31T18:00:00Z", jsonMapper.readTree(errorJson).get("timestamp").asString());
+    }
+
+    @Test
+    void shouldExecuteReplaceHotelAndCancelPendingAndFailedStepsAcrossRealJpaBoundaries() {
+        OrderResponse created = compositeOrderService.createOrder(new CreateOrderRequest(
+                List.of(
+                        new CreateBookingStepRequest(BookingType.FLIGHT, UUID.randomUUID(), new BigDecimal("10000.00")),
+                        new CreateBookingStepRequest(
+                                BookingType.HOTEL,
+                                UUID.randomUUID(),
+                                new BigDecimal("8000.00"),
+                                1,
+                                "2026-12-10",
+                                "2026-12-15",
+                                List.of(new HotelRoomRequest("Стандарт", "Базовый", new BigDecimal("8000.00")))
+                        ),
+                        new CreateBookingStepRequest(BookingType.TRANSFER, UUID.randomUUID(), new BigDecimal("2000.00"))
+                ),
+                List.of(new PassengerRequest(
+                        PassengerType.ADULT, "Иван", "Иванов", LocalDate.of(1990, 5, 15), "Россия", "PASSPORT", "4500123456"
+                )),
+                null
+        ));
+
+        OrderResponse replaced = compositeOrderService.replaceHotel(created.id(), new ReplaceHotelRequest(
+                UUID.randomUUID(),
+                new BigDecimal("9000.00"),
+                "2026-12-11",
+                "2026-12-16",
+                List.of(new HotelRoomRequest("Люкс", "Завтрак", new BigDecimal("9000.00")))
+        ));
+        assertEquals(BookingStatus.PENDING, replaced.bookingSteps().get(1).status());
+
+        UUID transferStepId = replaced.bookingSteps().get(2).id();
+        OrderResponse afterPendingCancel = compositeOrderService.cancelStep(created.id(), transferStepId);
+        assertEquals(BookingStatus.CANCELLED, afterPendingCancel.bookingSteps().get(2).status());
+
+        // Переводим шаг отеля в FAILED в БД и отменяем его через cancelStep
+        UUID hotelStepId = replaced.bookingSteps().get(1).id();
+        CompositeOrder stored = compositeOrderRepository.findById(created.id()).orElseThrow();
+        stored.startProcessing();
+        stored.findBookingStep(hotelStepId).orElseThrow().startProcessing();
+        stored.failBookingStep(hotelStepId, "RESOURCE_UNAVAILABLE", "No rooms", "Нет мест", null);
+        compositeOrderRepository.save(stored);
+
+        OrderResponse afterFailedCancel = compositeOrderService.cancelStep(created.id(), hotelStepId);
+        assertEquals(BookingStatus.CANCELLED, afterFailedCancel.bookingSteps().get(1).status());
+        assertEquals(new BigDecimal("10000.00"), afterFailedCancel.basePrice());
     }
 }

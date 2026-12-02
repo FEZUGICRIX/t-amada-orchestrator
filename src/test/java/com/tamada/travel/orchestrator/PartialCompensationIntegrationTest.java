@@ -140,7 +140,8 @@ class PartialCompensationIntegrationTest {
                 sseService,
                 Runnable::run,
                 compensator,
-                null
+                lock,
+                txTemplate
         );
 
         CompositeOrderController controller = new CompositeOrderController(orderService);

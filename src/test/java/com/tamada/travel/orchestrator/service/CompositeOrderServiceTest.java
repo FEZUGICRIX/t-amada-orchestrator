@@ -19,6 +19,8 @@ import com.tamada.travel.orchestrator.model.PassengerType;
 import com.tamada.travel.orchestrator.repository.CompositeOrderRepository;
 import com.tamada.travel.orchestrator.service.mapper.OrderMapper;
 import com.tamada.travel.orchestrator.service.orchestration.SagaCompensator;
+import com.tamada.travel.orchestrator.service.orchestration.SagaExecutionLock;
+import com.tamada.travel.orchestrator.service.orchestration.SagaLock;
 import com.tamada.travel.orchestrator.service.validation.OrderValidator;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
@@ -63,6 +65,9 @@ class CompositeOrderServiceTest {
 
     @Spy
     private Executor sagaTaskExecutor = new SyncTaskExecutor();
+
+    @Spy
+    private SagaLock sagaLock = new SagaExecutionLock();
 
     @InjectMocks
     private CompositeOrderService service;
@@ -897,6 +902,79 @@ class CompositeOrderServiceTest {
                 () -> service.createOrder(new CreateOrderRequest(List.of(flight, hotel, tamperedInsurance), passengers, null))
         );
         verify(repository, never()).save(any());
+    }
+
+    @Test
+    void shouldCancelPendingAndFailedStepsExplicitlyToCancelledStatusAndRecordHistory() {
+        UUID orderId = UUID.randomUUID();
+        UUID failedHotelStepId = UUID.randomUUID();
+        UUID pendingTransferStepId = UUID.randomUUID();
+
+        CompositeOrder order = CompositeOrder.create();
+        org.springframework.test.util.ReflectionTestUtils.setField(order, "id", orderId);
+        BookingStep flight = order.addBookingStep(BookingType.FLIGHT, UUID.randomUUID(), new BigDecimal("10000.00"));
+        org.springframework.test.util.ReflectionTestUtils.setField(flight, "id", UUID.randomUUID());
+        BookingStep hotel = order.addBookingStep(BookingType.HOTEL, UUID.randomUUID(), new BigDecimal("8000.00"));
+        org.springframework.test.util.ReflectionTestUtils.setField(hotel, "id", failedHotelStepId);
+        BookingStep transfer = order.addBookingStep(BookingType.TRANSFER, UUID.randomUUID(), new BigDecimal("2000.00"));
+        org.springframework.test.util.ReflectionTestUtils.setField(transfer, "id", pendingTransferStepId);
+
+        order.startProcessing();
+        flight.startProcessing();
+        flight.confirm("flight-ext-1");
+        hotel.startProcessing();
+        hotel.fail("RESOURCE_UNAVAILABLE", "No rooms", "Отель недоступен", null);
+        order.fail("No rooms", "Отель недоступен");
+
+        when(repository.findById(orderId)).thenReturn(Optional.of(order));
+        when(repository.save(any(CompositeOrder.class))).thenAnswer(invocation -> invocation.getArgument(0));
+
+        // 1. Cancel FAILED hotel step -> must explicitly become CANCELLED
+        OrderResponse afterHotelCancel = service.cancelStep(orderId, failedHotelStepId);
+        assertEquals(BookingStatus.CANCELLED, afterHotelCancel.bookingSteps().get(1).status());
+        assertEquals("Отменено пользователем", afterHotelCancel.bookingSteps().get(1).cancellationReason());
+        assertEquals("Услуга отменена пользователем.", afterHotelCancel.bookingSteps().get(1).userMessage());
+        assertEquals(new BigDecimal("12000.00"), afterHotelCancel.basePrice());
+
+        // 2. Cancel PENDING transfer step -> must explicitly become CANCELLED
+        OrderResponse afterTransferCancel = service.cancelStep(orderId, pendingTransferStepId);
+        assertEquals(BookingStatus.CANCELLED, afterTransferCancel.bookingSteps().get(2).status());
+        assertEquals("Отменено пользователем", afterTransferCancel.bookingSteps().get(2).cancellationReason());
+        assertEquals(new BigDecimal("10000.00"), afterTransferCancel.basePrice());
+
+        long manualCancelOps = order.getOperationHistory().stream()
+                .filter(h -> "MANUAL_CANCEL".equals(h.getOperationType()) && "CANCELLED".equals(h.getStatus()))
+                .count();
+        assertEquals(2, manualCancelOps);
+        verify(compensator, never()).compensateSingleStep(any(), any(), any(), any());
+        verify(sagaLock, times(2)).executeWithLock(eq(orderId), any(java.util.function.Supplier.class));
+    }
+
+    @Test
+    void shouldAcquireSagaLockForStartAsyncReplaceHotelAndCancelStep() {
+        UUID orderId = UUID.randomUUID();
+        UUID hotelStepId = UUID.randomUUID();
+        CompositeOrder order = CompositeOrder.create();
+        org.springframework.test.util.ReflectionTestUtils.setField(order, "id", orderId);
+        BookingStep flight = order.addBookingStep(BookingType.FLIGHT, UUID.randomUUID(), new BigDecimal("10000.00"));
+        org.springframework.test.util.ReflectionTestUtils.setField(flight, "id", UUID.randomUUID());
+        BookingStep hotel = order.addBookingStep(BookingType.HOTEL, UUID.randomUUID(), new BigDecimal("5000.00"));
+        org.springframework.test.util.ReflectionTestUtils.setField(hotel, "id", hotelStepId);
+
+        when(repository.findById(orderId)).thenReturn(Optional.of(order));
+        when(repository.save(any(CompositeOrder.class))).thenAnswer(invocation -> invocation.getArgument(0));
+
+        service.replaceHotel(orderId, new ReplaceHotelRequest(
+                UUID.randomUUID(),
+                new BigDecimal("6000.00"),
+                "2026-12-10",
+                "2026-12-15",
+                List.of(new HotelRoomRequest("Стандарт", "Базовый", new BigDecimal("6000.00")))
+        ));
+        service.cancelStep(orderId, hotelStepId);
+        service.startOrderAsync(orderId);
+
+        verify(sagaLock, times(3)).executeWithLock(eq(orderId), any(java.util.function.Supplier.class));
     }
 
     private CreateBookingStepRequest validHotelStep(UUID hotelId, BigDecimal price) {

@@ -103,12 +103,13 @@ class PriceConfirmationIntegrationTest {
                 registry, validator, repository, txTemplate, errorResolver, sseService, stepErrorMapper, null, null, null
         );
 
+        SagaExecutionLock sagaLock = new SagaExecutionLock();
         orchestrationService = new BookingOrchestrationService(
                 repository,
                 txTemplate,
                 stepExecutor,
                 compensator,
-                new SagaExecutionLock(),
+                sagaLock,
                 errorResolver,
                 sseService,
                 stepErrorMapper,
@@ -129,7 +130,8 @@ class PriceConfirmationIntegrationTest {
                 sseService,
                 Runnable::run,
                 compensator,
-                null
+                sagaLock,
+                txTemplate
         );
 
         CompositeOrderController controller = new CompositeOrderController(orderService);

@@ -353,4 +353,28 @@ class BookingStepTest {
         assertEquals(new BigDecimal("25000.00"), hotelStep.getPrice());
         assertEquals(roomId, hotelStep.getRooms().get(0).getRoomId());
     }
+
+    @Test
+    void shouldIncrementIdempotencyEpochOnReplaceAndPreserveOnResetToPending() {
+        CompositeOrder order = CompositeOrder.create();
+        UUID resourceId = UUID.randomUUID();
+        BookingStep step = new BookingStep(order, BookingType.HOTEL, resourceId, new BigDecimal("10000.00"));
+        assertEquals(0, step.getIdempotencyEpoch());
+
+        // Saga Recovery resets PROCESSING -> PENDING without changing idempotencyEpoch
+        step.startProcessing();
+        step.resetToPending();
+        assertEquals(0, step.getIdempotencyEpoch());
+
+        // Replacing even with the same resourceId (e.g., new dates/rooms) increments idempotencyEpoch
+        step.replace(resourceId, new BigDecimal("11000.00"), "2026-12-10", "2026-12-12");
+        assertEquals(1, step.getIdempotencyEpoch());
+
+        // Price change without externalId rebooks at new price -> increments idempotencyEpoch
+        step.startProcessing();
+        step.awaitPriceConfirmation(null, new BigDecimal("12000.00"));
+        step.confirmPriceChange();
+        assertEquals(BookingStatus.PENDING, step.getStatus());
+        assertEquals(2, step.getIdempotencyEpoch());
+    }
 }

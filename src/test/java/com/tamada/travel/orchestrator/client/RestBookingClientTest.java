@@ -723,4 +723,56 @@ class RestBookingClientTest {
         assertEquals(externalBookingId, response.id());
         server.verify();
     }
+
+    @Test
+    void shouldSendDeterministicAndExplicitIdempotencyKeyHeadersOnBookAndCancel() {
+        RestClient.Builder builder = RestClient.builder();
+        MockRestServiceServer server = MockRestServiceServer.bindTo(builder).build();
+        BookingClient client = hotelClient(builder);
+
+        UUID hotelId = UUID.randomUUID();
+        UUID bookingReference = UUID.randomUUID();
+        UUID externalId = UUID.randomUUID();
+        String expectedBookKey = OutgoingIdempotencyKeys.forBooking(bookingReference, hotelId, 0);
+        String explicitBookKey = "custom-book-key-123";
+        String expectedCancelKey = OutgoingIdempotencyKeys.forCancellation(externalId);
+
+        server.expect(requestTo("http://localhost:3002/api/v1/hotel/book"))
+                .andExpect(method(HttpMethod.POST))
+                .andExpect(org.springframework.test.web.client.match.MockRestRequestMatchers.header(
+                        RestBookingClient.HEADER_IDEMPOTENCY_KEY, expectedBookKey))
+                .andRespond(withSuccess("""
+                        {
+                          "id": "%s",
+                          "bookingReference": "%s",
+                          "status": "CONFIRMED",
+                          "createdAt": "2026-12-01T10:00:00Z"
+                        }
+                        """.formatted(externalId, bookingReference), MediaType.APPLICATION_JSON));
+
+        server.expect(requestTo("http://localhost:3002/api/v1/hotel/book"))
+                .andExpect(method(HttpMethod.POST))
+                .andExpect(org.springframework.test.web.client.match.MockRestRequestMatchers.header(
+                        RestBookingClient.HEADER_IDEMPOTENCY_KEY, explicitBookKey))
+                .andRespond(withSuccess("""
+                        {
+                          "id": "%s",
+                          "bookingReference": "%s",
+                          "status": "CONFIRMED",
+                          "createdAt": "2026-12-01T10:00:00Z"
+                        }
+                        """.formatted(externalId, bookingReference), MediaType.APPLICATION_JSON));
+
+        server.expect(requestTo("http://localhost:3002/api/v1/hotel/cancel"))
+                .andExpect(method(HttpMethod.POST))
+                .andExpect(org.springframework.test.web.client.match.MockRestRequestMatchers.header(
+                        RestBookingClient.HEADER_IDEMPOTENCY_KEY, expectedCancelKey))
+                .andRespond(withSuccess(cancelResponse(externalId), MediaType.APPLICATION_JSON));
+
+        client.book(new BookingRequest(hotelId, bookingReference));
+        client.book(new BookingRequest(hotelId, bookingReference), explicitBookKey);
+        client.cancel(new CancelBookingRequest(externalId));
+
+        server.verify();
+    }
 }

@@ -2,6 +2,7 @@ package com.tamada.travel.orchestrator;
 
 import com.tamada.travel.orchestrator.client.BookingClient;
 import com.tamada.travel.orchestrator.client.BookingClientRegistry;
+import com.tamada.travel.orchestrator.client.OutgoingIdempotencyKeys;
 import com.tamada.travel.orchestrator.client.RestBookingClient;
 import com.tamada.travel.orchestrator.controller.CompositeOrderController;
 import com.tamada.travel.orchestrator.dto.CreateOrderRequest;
@@ -53,6 +54,7 @@ import java.util.Optional;
 import java.util.UUID;
 
 import static org.junit.jupiter.api.Assertions.*;
+import static org.springframework.test.web.client.match.MockRestRequestMatchers.header;
 import static org.springframework.test.web.client.match.MockRestRequestMatchers.method;
 import static org.springframework.test.web.client.match.MockRestRequestMatchers.requestTo;
 import static org.springframework.test.web.client.response.MockRestResponseCreators.withStatus;
@@ -162,6 +164,7 @@ class PartialCompensationIntegrationTest {
         BookingStep flight = order.getBookingSteps().get(0);
         BookingStep hotel = order.getBookingSteps().get(1);
         BookingStep transfer = order.getBookingSteps().get(2);
+        UUID originalHotelResourceId = hotel.getResourceId();
 
         UUID flightExternalId = UUID.randomUUID();
 
@@ -224,6 +227,11 @@ class PartialCompensationIntegrationTest {
 
         assertEquals(BookingStatus.PENDING, hotel.getStatus());
         assertEquals(alternativeHotelId, hotel.getResourceId());
+        assertEquals(1, hotel.getIdempotencyEpoch());
+        assertNotEquals(
+                OutgoingIdempotencyKeys.forBooking(hotel.getId(), originalHotelResourceId, 0),
+                OutgoingIdempotencyKeys.forBooking(hotel.getId(), hotel.getResourceId(), hotel.getIdempotencyEpoch())
+        );
         assertEquals("2026-12-10", hotel.getCheckIn());
         assertEquals("2026-12-15", hotel.getCheckOut());
         assertEquals(new BigDecimal("9500.00"), hotel.getPrice());
@@ -395,9 +403,11 @@ class PartialCompensationIntegrationTest {
 
     private void expectBookSuccess(BookingStep step, UUID externalId) {
         ExternalServiceMock mock = services.get(step.getType());
+        String expectedKey = OutgoingIdempotencyKeys.forBooking(step.getId(), step.getResourceId(), step.getIdempotencyEpoch());
         mock.server()
                 .expect(ExpectedCount.once(), requestTo(mock.baseUrl() + "/api/v1/" + step.getType().name().toLowerCase() + "/book"))
                 .andExpect(method(HttpMethod.POST))
+                .andExpect(header(RestBookingClient.HEADER_IDEMPOTENCY_KEY, expectedKey))
                 .andRespond(withSuccess("""
                         {
                           "id": "%s",
@@ -412,9 +422,11 @@ class PartialCompensationIntegrationTest {
 
     private void expectBookError(BookingStep step, HttpStatus status) {
         ExternalServiceMock mock = services.get(step.getType());
+        String expectedKey = OutgoingIdempotencyKeys.forBooking(step.getId(), step.getResourceId(), step.getIdempotencyEpoch());
         mock.server()
                 .expect(ExpectedCount.once(), requestTo(mock.baseUrl() + "/api/v1/" + step.getType().name().toLowerCase() + "/book"))
                 .andExpect(method(HttpMethod.POST))
+                .andExpect(header(RestBookingClient.HEADER_IDEMPOTENCY_KEY, expectedKey))
                 .andRespond(withStatus(status)
                         .contentType(MediaType.APPLICATION_JSON)
                         .body("""
@@ -433,9 +445,11 @@ class PartialCompensationIntegrationTest {
 
     private void expectCancelSuccess(BookingStep step, UUID externalId) {
         ExternalServiceMock mock = services.get(step.getType());
+        String expectedKey = OutgoingIdempotencyKeys.forCancellation(externalId);
         mock.server()
                 .expect(ExpectedCount.once(), requestTo(mock.baseUrl() + "/api/v1/" + step.getType().name().toLowerCase() + "/cancel"))
                 .andExpect(method(HttpMethod.POST))
+                .andExpect(header(RestBookingClient.HEADER_IDEMPOTENCY_KEY, expectedKey))
                 .andRespond(withSuccess("""
                         {
                           "id": "%s",

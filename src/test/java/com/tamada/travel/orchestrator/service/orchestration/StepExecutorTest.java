@@ -1,6 +1,7 @@
 package com.tamada.travel.orchestrator.service.orchestration;
 
 import com.tamada.travel.orchestrator.client.BookingClientRegistry;
+import com.tamada.travel.orchestrator.client.OutgoingIdempotencyKeys;
 import com.tamada.travel.orchestrator.client.dto.BookingRequest;
 import com.tamada.travel.orchestrator.client.dto.BookingResponse;
 import com.tamada.travel.orchestrator.model.BookingStatus;
@@ -25,9 +26,11 @@ import java.util.UUID;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertInstanceOf;
+import static org.junit.jupiter.api.Assertions.assertNotEquals;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.verify;
@@ -79,7 +82,7 @@ class StepExecutorTest {
         hotelStep.startProcessing();
 
         when(repository.findById(orderId)).thenReturn(Optional.of(order));
-        when(clientRegistry.book(eq(BookingType.HOTEL), any(BookingRequest.class)))
+        when(clientRegistry.book(eq(BookingType.HOTEL), any(BookingRequest.class), anyString()))
                 .thenReturn(new BookingResponse(externalBookingId, stepId, "CONFIRMED", Instant.now()));
 
         StepExecutionResult result = stepExecutor.executeStep(orderId, stepId, BookingType.HOTEL, hotelResourceId);
@@ -88,7 +91,7 @@ class StepExecutorTest {
         assertEquals(BookingStatus.CONFIRMED, hotelStep.getStatus());
 
         ArgumentCaptor<BookingRequest> requestCaptor = ArgumentCaptor.forClass(BookingRequest.class);
-        verify(clientRegistry).book(eq(BookingType.HOTEL), requestCaptor.capture());
+        verify(clientRegistry).book(eq(BookingType.HOTEL), requestCaptor.capture(), eq(OutgoingIdempotencyKeys.forBooking(stepId, hotelResourceId, 0)));
 
         BookingRequest sentRequest = requestCaptor.getValue();
         assertEquals(hotelResourceId, sentRequest.resourceId());
@@ -128,7 +131,7 @@ class StepExecutorTest {
 
         when(repository.findById(orderId)).thenReturn(Optional.of(order));
         UUID externalId = UUID.randomUUID();
-        when(clientRegistry.book(eq(BookingType.FLIGHT), any(BookingRequest.class)))
+        when(clientRegistry.book(eq(BookingType.FLIGHT), any(BookingRequest.class), anyString()))
                 .thenReturn(new BookingResponse(externalId, stepId, "CONFIRMED", Instant.now()));
 
         StepExecutionResult result = stepExecutor.executeStep(orderId, stepId, BookingType.FLIGHT, resourceId);
@@ -136,7 +139,7 @@ class StepExecutorTest {
         assertInstanceOf(StepExecutionResult.Success.class, result);
 
         ArgumentCaptor<BookingRequest> requestCaptor = ArgumentCaptor.forClass(BookingRequest.class);
-        verify(clientRegistry).book(eq(BookingType.FLIGHT), requestCaptor.capture());
+        verify(clientRegistry).book(eq(BookingType.FLIGHT), requestCaptor.capture(), anyString());
 
         BookingRequest sent = requestCaptor.getValue();
         assertEquals(resourceId, sent.resourceId());
@@ -160,7 +163,7 @@ class StepExecutorTest {
 
         when(repository.findById(orderId)).thenReturn(Optional.of(order));
         UUID externalId = UUID.randomUUID();
-        when(clientRegistry.book(eq(BookingType.HOTEL), any(BookingRequest.class)))
+        when(clientRegistry.book(eq(BookingType.HOTEL), any(BookingRequest.class), anyString()))
                 .thenReturn(new BookingResponse(externalId, stepId, "CONFIRMED", Instant.now()));
 
         StepExecutionResult result = stepExecutor.executeStep(orderId, stepId, BookingType.HOTEL, resourceId);
@@ -168,7 +171,7 @@ class StepExecutorTest {
         assertInstanceOf(StepExecutionResult.Success.class, result);
 
         ArgumentCaptor<BookingRequest> requestCaptor = ArgumentCaptor.forClass(BookingRequest.class);
-        verify(clientRegistry).book(eq(BookingType.HOTEL), requestCaptor.capture());
+        verify(clientRegistry).book(eq(BookingType.HOTEL), requestCaptor.capture(), anyString());
 
         BookingRequest sent = requestCaptor.getValue();
         assertNull(sent.seatsCount());
@@ -191,7 +194,7 @@ class StepExecutorTest {
 
         when(repository.findById(orderId)).thenReturn(Optional.of(order));
         UUID externalId = UUID.randomUUID();
-        when(clientRegistry.book(eq(BookingType.INSURANCE), any(BookingRequest.class)))
+        when(clientRegistry.book(eq(BookingType.INSURANCE), any(BookingRequest.class), anyString()))
                 .thenReturn(new BookingResponse(externalId, stepId, "CONFIRMED", Instant.now(), new BigDecimal("1080.00")));
 
         StepExecutionResult result = stepExecutor.executeStep(orderId, stepId, BookingType.INSURANCE, resourceId);
@@ -204,8 +207,44 @@ class StepExecutorTest {
         assertEquals(new BigDecimal("1080.00"), step.getProposedPrice());
 
         ArgumentCaptor<BookingRequest> requestCaptor = ArgumentCaptor.forClass(BookingRequest.class);
-        verify(clientRegistry).book(eq(BookingType.INSURANCE), requestCaptor.capture());
+        verify(clientRegistry).book(eq(BookingType.INSURANCE), requestCaptor.capture(), anyString());
         assertEquals("BASIC", requestCaptor.getValue().insurancePlan());
         assertEquals(6, requestCaptor.getValue().durationDays());
+    }
+
+    @Test
+    void shouldRotateOutgoingIdempotencyKeyWhenResourceIsReplaced() {
+        CompositeOrder order = CompositeOrder.create();
+        UUID orderId = UUID.randomUUID();
+        UUID originalResourceId = UUID.randomUUID();
+        UUID replacementResourceId = UUID.randomUUID();
+        BookingStep hotelStep = order.addBookingStep(BookingType.HOTEL, originalResourceId, new BigDecimal("10000.00"));
+        UUID stepId = UUID.randomUUID();
+        ReflectionTestUtils.setField(order, "id", orderId);
+        ReflectionTestUtils.setField(hotelStep, "id", stepId);
+        hotelStep.startProcessing();
+
+        when(repository.findById(orderId)).thenReturn(Optional.of(order));
+        when(clientRegistry.book(eq(BookingType.HOTEL), any(BookingRequest.class), anyString()))
+                .thenReturn(new BookingResponse(UUID.randomUUID(), stepId, "CONFIRMED", Instant.now()));
+
+        stepExecutor.executeStep(orderId, stepId, BookingType.HOTEL, originalResourceId);
+
+        hotelStep.startCancelling();
+        hotelStep.cancel();
+        hotelStep.replace(replacementResourceId, new BigDecimal("12000.00"));
+        hotelStep.startProcessing();
+
+        stepExecutor.executeStep(orderId, stepId, BookingType.HOTEL, replacementResourceId);
+
+        ArgumentCaptor<String> keyCaptor = ArgumentCaptor.forClass(String.class);
+        verify(clientRegistry, org.mockito.Mockito.times(2))
+                .book(eq(BookingType.HOTEL), any(BookingRequest.class), keyCaptor.capture());
+
+        String firstKey = keyCaptor.getAllValues().get(0);
+        String secondKey = keyCaptor.getAllValues().get(1);
+        assertEquals(OutgoingIdempotencyKeys.forBooking(stepId, originalResourceId, 0), firstKey);
+        assertEquals(OutgoingIdempotencyKeys.forBooking(stepId, replacementResourceId, 1), secondKey);
+        assertNotEquals(firstKey, secondKey);
     }
 }

@@ -41,8 +41,15 @@ public class CircuitBreakerBookingClient implements BookingClient {
 
     @Override
     public BookingResponse book(BookingRequest request) {
+        return book(request, null);
+    }
+
+    @Override
+    public BookingResponse book(BookingRequest request, String idempotencyKey) {
         try {
-            return circuitBreaker.executeSupplier(() -> delegate.book(request));
+            return circuitBreaker.executeSupplier(() -> idempotencyKey != null
+                    ? delegate.book(request, idempotencyKey)
+                    : delegate.book(request));
         } catch (CallNotPermittedException exception) {
             log.warn("Circuit breaker {} rejected book call: {}", circuitBreaker.getName(), exception.getMessage());
             throw toCallNotPermittedException(exception, "/book");
@@ -51,8 +58,15 @@ public class CircuitBreakerBookingClient implements BookingClient {
 
     @Override
     public CancelBookingResponse cancel(CancelBookingRequest request) {
+        return cancel(request, null);
+    }
+
+    @Override
+    public CancelBookingResponse cancel(CancelBookingRequest request, String idempotencyKey) {
         try {
-            return circuitBreaker.executeSupplier(() -> delegate.cancel(request));
+            return circuitBreaker.executeSupplier(() -> idempotencyKey != null
+                    ? delegate.cancel(request, idempotencyKey)
+                    : delegate.cancel(request));
         } catch (CallNotPermittedException exception) {
             log.warn("Circuit breaker {} rejected cancel call: {}", circuitBreaker.getName(), exception.getMessage());
             throw toCallNotPermittedException(exception, "/cancel");

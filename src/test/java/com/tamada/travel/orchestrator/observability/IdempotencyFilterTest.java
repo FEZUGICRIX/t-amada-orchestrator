@@ -8,6 +8,7 @@ import jakarta.servlet.FilterChain;
 import jakarta.servlet.ServletException;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.mockito.ArgumentCaptor;
 import org.springframework.mock.web.MockHttpServletRequest;
 import org.springframework.mock.web.MockHttpServletResponse;
 import tools.jackson.databind.json.JsonMapper;
@@ -109,5 +110,56 @@ class IdempotencyFilterTest {
         assertEquals(422, response.getStatus());
         assertTrue(response.getContentAsString().contains("different request payload"));
         verify(filterChain, never()).doFilter(any(), any());
+    }
+
+    @Test
+    void shouldIncludeMethodUriAndQueryParametersInRequestHash() throws ServletException, IOException {
+        when(service.acquire(anyString(), anyString(), anyString(), any()))
+                .thenReturn(IdempotencyAcquisition.proceed(new IdempotencyRecord()));
+
+        MockHttpServletRequest startSync = new MockHttpServletRequest("POST", "/api/v1/orders/123/start");
+        startSync.addHeader(IdempotencyFilter.HEADER_IDEMPOTENCY_KEY, "k-1");
+
+        MockHttpServletRequest startAsync = new MockHttpServletRequest("POST", "/api/v1/orders/123/start");
+        startAsync.setQueryString("async=true");
+        startAsync.addHeader(IdempotencyFilter.HEADER_IDEMPOTENCY_KEY, "k-1");
+
+        MockHttpServletRequest startPut = new MockHttpServletRequest("PUT", "/api/v1/orders/123/start");
+        startPut.addHeader(IdempotencyFilter.HEADER_IDEMPOTENCY_KEY, "k-1");
+
+        MockHttpServletRequest otherUri = new MockHttpServletRequest("POST", "/api/v1/orders/456/start");
+        otherUri.addHeader(IdempotencyFilter.HEADER_IDEMPOTENCY_KEY, "k-1");
+
+        MockHttpServletRequest orderedQuery1 = new MockHttpServletRequest("POST", "/api/v1/orders/123/start");
+        orderedQuery1.setQueryString("a=1&async=true");
+        orderedQuery1.addHeader(IdempotencyFilter.HEADER_IDEMPOTENCY_KEY, "k-1");
+
+        MockHttpServletRequest orderedQuery2 = new MockHttpServletRequest("POST", "/api/v1/orders/123/start");
+        orderedQuery2.setQueryString("async=true&a=1");
+        orderedQuery2.addHeader(IdempotencyFilter.HEADER_IDEMPOTENCY_KEY, "k-1");
+
+        filter.doFilterInternal(startSync, new MockHttpServletResponse(), filterChain);
+        filter.doFilterInternal(startAsync, new MockHttpServletResponse(), filterChain);
+        filter.doFilterInternal(startPut, new MockHttpServletResponse(), filterChain);
+        filter.doFilterInternal(otherUri, new MockHttpServletResponse(), filterChain);
+        filter.doFilterInternal(orderedQuery1, new MockHttpServletResponse(), filterChain);
+        filter.doFilterInternal(orderedQuery2, new MockHttpServletResponse(), filterChain);
+
+        ArgumentCaptor<String> hashCaptor = ArgumentCaptor.forClass(String.class);
+        verify(service, times(6)).acquire(eq("k-1"), anyString(), hashCaptor.capture(), any());
+
+        var hashes = hashCaptor.getAllValues();
+        String hashStartSync = hashes.get(0);
+        String hashStartAsync = hashes.get(1);
+        String hashStartPut = hashes.get(2);
+        String hashOtherUri = hashes.get(3);
+        String hashOrdered1 = hashes.get(4);
+        String hashOrdered2 = hashes.get(5);
+
+        assertNotEquals(hashStartSync, hashStartAsync);
+        assertNotEquals(hashStartSync, hashStartPut);
+        assertNotEquals(hashStartSync, hashOtherUri);
+        assertNotEquals(hashStartAsync, hashStartPut);
+        assertEquals(hashOrdered1, hashOrdered2);
     }
 }

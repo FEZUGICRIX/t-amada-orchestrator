@@ -380,4 +380,44 @@ class RetryingBookingClientTest {
         assertEquals(1, recordedDelays.size());
         assertEquals(Duration.ofMillis(142), recordedDelays.get(0));
     }
+
+    @Test
+    void shouldForwardSameIdempotencyKeyAcrossBookAndCancelRetries() {
+        RetryingBookingClient retryingClient = new RetryingBookingClient(
+                mockDelegate,
+                retryProperties,
+                recordingSleeper
+        );
+
+        BookingRequest bookRequest = new BookingRequest(UUID.randomUUID(), UUID.randomUUID());
+        String bookKey = "book-idem-key-1";
+        ExternalBookingException serverError = new ExternalBookingException(
+                HttpStatus.INTERNAL_SERVER_ERROR,
+                BookingType.HOTEL,
+                ExternalBookingErrorType.SYSTEM_FAILURE,
+                "500",
+                "/api/v1/hotel/book",
+                null
+        );
+        BookingResponse bookResponse = new BookingResponse(
+                UUID.randomUUID(), bookRequest.bookingReference(), "CONFIRMED", Instant.now()
+        );
+        when(mockDelegate.book(bookRequest, bookKey))
+                .thenThrow(serverError)
+                .thenReturn(bookResponse);
+
+        assertEquals(bookResponse, retryingClient.book(bookRequest, bookKey));
+        verify(mockDelegate, times(2)).book(bookRequest, bookKey);
+
+        UUID extId = UUID.randomUUID();
+        CancelBookingRequest cancelRequest = new CancelBookingRequest(extId);
+        String cancelKey = "cancel-idem-key-1";
+        CancelBookingResponse cancelResponse = new CancelBookingResponse(extId, "CANCELLED", Instant.now());
+        when(mockDelegate.cancel(cancelRequest, cancelKey))
+                .thenThrow(serverError)
+                .thenReturn(cancelResponse);
+
+        assertEquals(cancelResponse, retryingClient.cancel(cancelRequest, cancelKey));
+        verify(mockDelegate, times(2)).cancel(cancelRequest, cancelKey);
+    }
 }

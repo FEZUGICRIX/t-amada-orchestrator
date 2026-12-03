@@ -43,7 +43,15 @@ public class BookingClientRegistry {
         return getClient(type).book(request);
     }
 
+    public BookingResponse book(BookingType type, BookingRequest request, String idempotencyKey) {
+        return getClient(type).book(request, idempotencyKey);
+    }
+
     public CancelBookingResponse cancel(BookingType type, CancelBookingRequest request) {
         return getClient(type).cancel(request);
+    }
+
+    public CancelBookingResponse cancel(BookingType type, CancelBookingRequest request, String idempotencyKey) {
+        return getClient(type).cancel(request, idempotencyKey);
     }
 }

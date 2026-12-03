@@ -2,6 +2,7 @@ package com.tamada.travel.orchestrator;
 
 import com.tamada.travel.orchestrator.client.BookingClient;
 import com.tamada.travel.orchestrator.client.BookingClientRegistry;
+import com.tamada.travel.orchestrator.client.OutgoingIdempotencyKeys;
 import com.tamada.travel.orchestrator.client.RestBookingClient;
 import com.tamada.travel.orchestrator.client.RetryingBookingClient;
 import com.tamada.travel.orchestrator.client.Sleeper;
@@ -54,6 +55,7 @@ import java.util.Optional;
 import java.util.UUID;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.springframework.test.web.client.match.MockRestRequestMatchers.header;
 import static org.springframework.test.web.client.match.MockRestRequestMatchers.method;
 import static org.springframework.test.web.client.match.MockRestRequestMatchers.requestTo;
 import static org.springframework.test.web.client.response.MockRestResponseCreators.*;
@@ -277,9 +279,11 @@ class SagaRetryIntegrationTest {
 
     private void expectBookSuccess(BookingStep step, UUID externalId) {
         ExternalServiceMock service = services.get(step.getType());
+        String expectedKey = OutgoingIdempotencyKeys.forBooking(step.getId(), step.getResourceId(), step.getIdempotencyEpoch());
         service.server()
                 .expect(requestTo(service.baseUrl() + "/api/v1/" + step.getType().name().toLowerCase() + "/book"))
                 .andExpect(method(HttpMethod.POST))
+                .andExpect(header(RestBookingClient.HEADER_IDEMPOTENCY_KEY, expectedKey))
                 .andRespond(withSuccess(
                         """
                                 {
@@ -296,18 +300,22 @@ class SagaRetryIntegrationTest {
 
     private void expectBookTimeout(BookingStep step) {
         ExternalServiceMock service = services.get(step.getType());
+        String expectedKey = OutgoingIdempotencyKeys.forBooking(step.getId(), step.getResourceId(), step.getIdempotencyEpoch());
         service.server()
                 .expect(requestTo(service.baseUrl() + "/api/v1/" + step.getType().name().toLowerCase() + "/book"))
                 .andExpect(method(HttpMethod.POST))
+                .andExpect(header(RestBookingClient.HEADER_IDEMPOTENCY_KEY, expectedKey))
                 .andRespond(withException(new SocketTimeoutException("Read timed out")));
         externalCalls.add(step.getType().name() + " book");
     }
 
     private void expectBookHttpError(BookingStep step, HttpStatus status) {
         ExternalServiceMock service = services.get(step.getType());
+        String expectedKey = OutgoingIdempotencyKeys.forBooking(step.getId(), step.getResourceId(), step.getIdempotencyEpoch());
         service.server()
                 .expect(requestTo(service.baseUrl() + "/api/v1/" + step.getType().name().toLowerCase() + "/book"))
                 .andExpect(method(HttpMethod.POST))
+                .andExpect(header(RestBookingClient.HEADER_IDEMPOTENCY_KEY, expectedKey))
                 .andRespond(withStatus(status)
                         .contentType(MediaType.APPLICATION_JSON)
                         .body("""

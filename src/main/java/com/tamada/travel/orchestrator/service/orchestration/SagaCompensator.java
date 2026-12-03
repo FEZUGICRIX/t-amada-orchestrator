@@ -1,6 +1,7 @@
 package com.tamada.travel.orchestrator.service.orchestration;
 
 import com.tamada.travel.orchestrator.client.BookingClientRegistry;
+import com.tamada.travel.orchestrator.client.OutgoingIdempotencyKeys;
 import com.tamada.travel.orchestrator.client.dto.CancelBookingRequest;
 import com.tamada.travel.orchestrator.client.dto.CancelBookingResponse;
 import com.tamada.travel.orchestrator.config.SagaCompensationProperties;
@@ -324,9 +325,11 @@ public class SagaCompensator {
         long startNanos = System.nanoTime();
         boolean cancelSucceeded = false;
         try {
+            String idempotencyKey = OutgoingIdempotencyKeys.forCancellation(command.externalBookingId());
             CancelBookingResponse response = clientRegistry.cancel(
                     command.type(),
-                    new CancelBookingRequest(command.externalBookingId())
+                    new CancelBookingRequest(command.externalBookingId()),
+                    idempotencyKey
             );
             responseValidator.validateCancellationResponse(command.externalBookingId(), response);
             cancelSucceeded = true;

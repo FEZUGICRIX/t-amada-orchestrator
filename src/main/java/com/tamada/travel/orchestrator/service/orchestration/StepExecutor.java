@@ -1,6 +1,7 @@
 package com.tamada.travel.orchestrator.service.orchestration;
 
 import com.tamada.travel.orchestrator.client.BookingClientRegistry;
+import com.tamada.travel.orchestrator.client.OutgoingIdempotencyKeys;
 import com.tamada.travel.orchestrator.client.dto.BookingRequest;
 import com.tamada.travel.orchestrator.client.dto.BookingResponse;
 import com.tamada.travel.orchestrator.exception.ExternalBookingException;
@@ -71,8 +72,9 @@ public class StepExecutor {
         long startNanos = System.nanoTime();
         boolean callSucceeded = false;
         try {
-            BookingRequest request = buildBookingRequest(orderId, bookingReference, resourceId);
-            BookingResponse response = clientRegistry.book(type, request);
+            BookingInvocation invocation = prepareBookingInvocation(orderId, bookingReference, resourceId);
+            BookingRequest request = invocation.request();
+            BookingResponse response = clientRegistry.book(type, request, invocation.idempotencyKey());
 
             responseValidator.validateBookingResponse(bookingReference, response);
             callSucceeded = true;
@@ -136,11 +138,12 @@ public class StepExecutor {
         }
     }
 
-    private BookingRequest buildBookingRequest(UUID orderId, UUID bookingReference, UUID resourceId) {
+    private BookingInvocation prepareBookingInvocation(UUID orderId, UUID bookingReference, UUID resourceId) {
         try {
             return inTransaction(() -> {
                 CompositeOrder order = findOrder(orderId);
                 BookingStep step = order.findBookingStep(bookingReference).orElse(null);
+                int idempotencyEpoch = step != null ? step.getIdempotencyEpoch() : 0;
                 BigDecimal price = (step != null && step.getPrice() != null && step.getPrice().compareTo(BigDecimal.ZERO) > 0)
                         ? step.getPrice()
                         : null;
@@ -180,7 +183,7 @@ public class StepExecutor {
                         ? new BookingRequest.CustomerContactDetail(order.getCustomerContact().getPhone(), order.getCustomerContact().getEmail())
                         : null;
 
-                return new BookingRequest(
+                BookingRequest request = new BookingRequest(
                         resourceId,
                         bookingReference,
                         price,
@@ -198,10 +201,18 @@ public class StepExecutor {
                         rooms,
                         contact
                 );
+                String idempotencyKey = OutgoingIdempotencyKeys.forBooking(bookingReference, resourceId, idempotencyEpoch);
+                return new BookingInvocation(request, idempotencyKey);
             });
         } catch (Exception ex) {
-            return new BookingRequest(resourceId, bookingReference);
+            return new BookingInvocation(
+                    new BookingRequest(resourceId, bookingReference),
+                    OutgoingIdempotencyKeys.forBooking(bookingReference, resourceId, 0)
+            );
         }
+    }
+
+    private record BookingInvocation(BookingRequest request, String idempotencyKey) {
     }
 
     private BookingStep findBookingStep(UUID orderId, UUID stepId) {

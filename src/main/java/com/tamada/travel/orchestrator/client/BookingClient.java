@@ -12,5 +12,13 @@ public interface BookingClient {
 
     BookingResponse book(BookingRequest request);
 
+    default BookingResponse book(BookingRequest request, String idempotencyKey) {
+        return book(request);
+    }
+
     CancelBookingResponse cancel(CancelBookingRequest request);
+
+    default CancelBookingResponse cancel(CancelBookingRequest request, String idempotencyKey) {
+        return cancel(request);
+    }
 }

@@ -86,8 +86,22 @@ public class RetryingBookingClient implements BookingClient {
     }
 
     @Override
+    public BookingResponse book(BookingRequest request, String idempotencyKey) {
+        return executeWithRetry("book", () -> idempotencyKey != null
+                ? delegate.book(request, idempotencyKey)
+                : delegate.book(request));
+    }
+
+    @Override
     public CancelBookingResponse cancel(CancelBookingRequest request) {
         return executeWithRetry("cancel", () -> delegate.cancel(request));
+    }
+
+    @Override
+    public CancelBookingResponse cancel(CancelBookingRequest request, String idempotencyKey) {
+        return executeWithRetry("cancel", () -> idempotencyKey != null
+                ? delegate.cancel(request, idempotencyKey)
+                : delegate.cancel(request));
     }
 
     public JitterStrategy getJitterStrategy() {

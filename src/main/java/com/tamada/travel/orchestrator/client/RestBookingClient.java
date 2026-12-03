@@ -21,6 +21,8 @@ import java.util.Objects;
 
 public class RestBookingClient implements BookingClient {
 
+    public static final String HEADER_IDEMPOTENCY_KEY = "Idempotency-Key";
+
     private final BookingType type;
     private final RestClient restClient;
     private final String bookingPath;
@@ -59,14 +61,23 @@ public class RestBookingClient implements BookingClient {
 
     @Override
     public BookingResponse book(BookingRequest request) {
+        return book(request, null);
+    }
+
+    @Override
+    public BookingResponse book(BookingRequest request, String idempotencyKey) {
+        String resolvedKey = (idempotencyKey != null && !idempotencyKey.isBlank())
+                ? idempotencyKey
+                : OutgoingIdempotencyKeys.forBooking(
+                        request != null ? request.bookingReference() : null,
+                        request != null ? request.resourceId() : null,
+                        0
+                );
         try {
             var requestSpec = restClient.post()
                     .uri(bookingPath)
                     .contentType(MediaType.APPLICATION_JSON);
-            String correlationId = com.tamada.travel.orchestrator.observability.CorrelationIdContext.getCorrelationId();
-            if (correlationId != null && !correlationId.isBlank()) {
-                requestSpec.header(com.tamada.travel.orchestrator.observability.CorrelationIdContext.HEADER_CORRELATION_ID, correlationId);
-            }
+            applyCommonHeaders(requestSpec, resolvedKey);
             return requestSpec.body(request)
                     .retrieve()
                     .body(BookingResponse.class);
@@ -79,14 +90,21 @@ public class RestBookingClient implements BookingClient {
 
     @Override
     public CancelBookingResponse cancel(CancelBookingRequest request) {
+        return cancel(request, null);
+    }
+
+    @Override
+    public CancelBookingResponse cancel(CancelBookingRequest request, String idempotencyKey) {
+        String resolvedKey = (idempotencyKey != null && !idempotencyKey.isBlank())
+                ? idempotencyKey
+                : OutgoingIdempotencyKeys.forCancellation(
+                        request != null ? request.bookingId() : null
+                );
         try {
             var requestSpec = restClient.post()
                     .uri(cancellationPath)
                     .contentType(MediaType.APPLICATION_JSON);
-            String correlationId = com.tamada.travel.orchestrator.observability.CorrelationIdContext.getCorrelationId();
-            if (correlationId != null && !correlationId.isBlank()) {
-                requestSpec.header(com.tamada.travel.orchestrator.observability.CorrelationIdContext.HEADER_CORRELATION_ID, correlationId);
-            }
+            applyCommonHeaders(requestSpec, resolvedKey);
             return requestSpec.body(request)
                     .retrieve()
                     .body(CancelBookingResponse.class);
@@ -95,6 +113,14 @@ public class RestBookingClient implements BookingClient {
         } catch (ResourceAccessException exception) {
             throw mapResourceAccessException(exception, cancellationPath);
         }
+    }
+
+    private void applyCommonHeaders(RestClient.RequestBodySpec requestSpec, String idempotencyKey) {
+        String correlationId = com.tamada.travel.orchestrator.observability.CorrelationIdContext.getCorrelationId();
+        if (correlationId != null && !correlationId.isBlank()) {
+            requestSpec.header(com.tamada.travel.orchestrator.observability.CorrelationIdContext.HEADER_CORRELATION_ID, correlationId);
+        }
+        requestSpec.header(HEADER_IDEMPOTENCY_KEY, idempotencyKey);
     }
 
     private ExternalBookingException mapResourceAccessException(

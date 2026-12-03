@@ -94,7 +94,7 @@ class SagaCompensatorTest {
         hotel.confirm(UUID.randomUUID().toString());
 
         when(repository.findById(orderId)).thenReturn(Optional.of(order));
-        when(clientRegistry.cancel(eq(BookingType.HOTEL), any(com.tamada.travel.orchestrator.client.dto.CancelBookingRequest.class))).thenThrow(
+        when(clientRegistry.cancel(eq(BookingType.HOTEL), any(com.tamada.travel.orchestrator.client.dto.CancelBookingRequest.class), anyString())).thenThrow(
                 new ExternalBookingException(HttpStatus.SERVICE_UNAVAILABLE, BookingType.HOTEL, ExternalBookingErrorType.SYSTEM_FAILURE, "Hotel service down", "/api/v1/hotel/cancel", null)
         );
 
@@ -102,8 +102,8 @@ class SagaCompensatorTest {
                 compensator.cancelConfirmedSteps(orderId, false)
         );
 
-        verify(clientRegistry).cancel(eq(BookingType.HOTEL), any(com.tamada.travel.orchestrator.client.dto.CancelBookingRequest.class));
-        verify(clientRegistry, never()).cancel(eq(BookingType.FLIGHT), any(com.tamada.travel.orchestrator.client.dto.CancelBookingRequest.class));
+        verify(clientRegistry).cancel(eq(BookingType.HOTEL), any(com.tamada.travel.orchestrator.client.dto.CancelBookingRequest.class), anyString());
+        verify(clientRegistry, never()).cancel(eq(BookingType.FLIGHT), any(com.tamada.travel.orchestrator.client.dto.CancelBookingRequest.class), anyString());
     }
 
     @Test
@@ -133,10 +133,10 @@ class SagaCompensatorTest {
 
         when(repository.findById(orderId)).thenReturn(Optional.of(order));
 
-        when(clientRegistry.cancel(eq(BookingType.HOTEL), any(com.tamada.travel.orchestrator.client.dto.CancelBookingRequest.class))).thenThrow(
+        when(clientRegistry.cancel(eq(BookingType.HOTEL), any(com.tamada.travel.orchestrator.client.dto.CancelBookingRequest.class), anyString())).thenThrow(
                 new ExternalBookingException(HttpStatus.SERVICE_UNAVAILABLE, BookingType.HOTEL, ExternalBookingErrorType.SYSTEM_FAILURE, "Hotel service down", "/api/v1/hotel/cancel", null)
         );
-        when(clientRegistry.cancel(eq(BookingType.FLIGHT), any(com.tamada.travel.orchestrator.client.dto.CancelBookingRequest.class))).thenReturn(
+        when(clientRegistry.cancel(eq(BookingType.FLIGHT), any(com.tamada.travel.orchestrator.client.dto.CancelBookingRequest.class), anyString())).thenReturn(
                 new CancelBookingResponse(UUID.randomUUID(), "CANCELLED", Instant.now())
         );
 
@@ -145,7 +145,7 @@ class SagaCompensatorTest {
         );
 
         // Verify both were called!
-        verify(clientRegistry).cancel(eq(BookingType.HOTEL), any(com.tamada.travel.orchestrator.client.dto.CancelBookingRequest.class));
-        verify(clientRegistry).cancel(eq(BookingType.FLIGHT), any(com.tamada.travel.orchestrator.client.dto.CancelBookingRequest.class));
+        verify(clientRegistry).cancel(eq(BookingType.HOTEL), any(com.tamada.travel.orchestrator.client.dto.CancelBookingRequest.class), anyString());
+        verify(clientRegistry).cancel(eq(BookingType.FLIGHT), any(com.tamada.travel.orchestrator.client.dto.CancelBookingRequest.class), anyString());
     }
 }

@@ -99,6 +99,9 @@ public class BookingStep {
     @Column(name = "cancellation_reason", columnDefinition = "TEXT")
     private String cancellationReason;
 
+    @Column(name = "idempotency_epoch", nullable = false)
+    private int idempotencyEpoch = 0;
+
     @CreatedDate
     @Column(nullable = false, updatable = false)
     private Instant createdAt = Instant.now();
@@ -317,9 +320,12 @@ public class BookingStep {
         this.previousPrice = this.price;
         this.price = this.proposedPrice.setScale(2, RoundingMode.HALF_UP);
         this.proposedPrice = null;
-        this.status = (this.externalId != null && !this.externalId.isBlank())
-                ? BookingStatus.CONFIRMED
-                : BookingStatus.PENDING;
+        if (this.externalId != null && !this.externalId.isBlank()) {
+            this.status = BookingStatus.CONFIRMED;
+        } else {
+            this.status = BookingStatus.PENDING;
+            this.idempotencyEpoch++;
+        }
     }
 
     public void fail() {
@@ -441,6 +447,7 @@ public class BookingStep {
             throw new InvalidBookingDataException("Step price must not be negative");
         }
         this.resourceId = newResourceId;
+        this.idempotencyEpoch++;
         this.price = newPrice != null
                 ? newPrice.setScale(2, RoundingMode.HALF_UP)
                 : BigDecimal.ZERO.setScale(2, RoundingMode.HALF_UP);

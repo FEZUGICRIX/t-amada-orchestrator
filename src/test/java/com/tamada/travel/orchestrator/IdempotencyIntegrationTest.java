@@ -90,4 +90,73 @@ class IdempotencyIntegrationTest {
                 .filter(o -> o.getId().toString().equals(createdOrderId))
                 .count());
     }
+
+    @Test
+    void shouldDistinguishQueryParamsAndHttpMethodForSameIdempotencyKey() throws Exception {
+        // Create an order first
+        CreateOrderRequest request = new CreateOrderRequest(
+                List.of(new CreateBookingStepRequest(
+                        BookingType.FLIGHT,
+                        UUID.randomUUID(),
+                        new BigDecimal("15000.00")
+                ))
+        );
+        MvcResult createResult = mockMvc.perform(post("/api/v1/orders")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(jsonMapper.writeValueAsString(request)))
+                .andExpect(status().isCreated())
+                .andReturn();
+        String orderId = jsonMapper.readTree(createResult.getResponse().getContentAsString()).get("id").asString();
+
+        // 1. Call /start?async=true with Idempotency-Key -> 202 Accepted
+        String asyncKey = "start-async-" + UUID.randomUUID();
+        mockMvc.perform(post("/api/v1/orders/{id}/start?async=true", orderId)
+                        .header(IdempotencyFilter.HEADER_IDEMPOTENCY_KEY, asyncKey))
+                .andExpect(status().isAccepted())
+                .andExpect(jsonPath("$.status").value("PROCESSING"));
+
+        // 2. Replay exact same /start?async=true with same key -> 202 Replayed
+        mockMvc.perform(post("/api/v1/orders/{id}/start?async=true", orderId)
+                        .header(IdempotencyFilter.HEADER_IDEMPOTENCY_KEY, asyncKey))
+                .andExpect(status().isAccepted())
+                .andExpect(header().string(IdempotencyFilter.HEADER_IDEMPOTENT_REPLAYED, "true"));
+
+        // 3. Call /start (without ?async=true) with the SAME key -> 422 Unprocessable Content
+        mockMvc.perform(post("/api/v1/orders/{id}/start", orderId)
+                        .header(IdempotencyFilter.HEADER_IDEMPOTENCY_KEY, asyncKey))
+                .andExpect(status().is(422));
+
+        // 4. Call /start?async=false with the SAME key -> 422 Unprocessable Content
+        mockMvc.perform(post("/api/v1/orders/{id}/start?async=false", orderId)
+                        .header(IdempotencyFilter.HEADER_IDEMPOTENCY_KEY, asyncKey))
+                .andExpect(status().is(422));
+
+        // 5. Same URI & body with POST vs PUT (/hotel) and same Idempotency-Key -> 422 Unprocessable Content
+        MvcResult secondOrderResult = mockMvc.perform(post("/api/v1/orders")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(jsonMapper.writeValueAsString(request)))
+                .andExpect(status().isCreated())
+                .andReturn();
+        String secondOrderId = jsonMapper.readTree(secondOrderResult.getResponse().getContentAsString()).get("id").asString();
+
+        String hotelKey = "replace-hotel-" + UUID.randomUUID();
+        String replaceBody = """
+                {
+                  "resourceId": "%s",
+                  "price": 12000.00
+                }
+                """.formatted(UUID.randomUUID());
+
+        mockMvc.perform(post("/api/v1/orders/{id}/hotel", secondOrderId)
+                        .header(IdempotencyFilter.HEADER_IDEMPOTENCY_KEY, hotelKey)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(replaceBody))
+                .andExpect(status().isBadRequest());
+
+        mockMvc.perform(org.springframework.test.web.servlet.request.MockMvcRequestBuilders.put("/api/v1/orders/{id}/hotel", secondOrderId)
+                        .header(IdempotencyFilter.HEADER_IDEMPOTENCY_KEY, hotelKey)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(replaceBody))
+                .andExpect(status().is(422));
+    }
 }

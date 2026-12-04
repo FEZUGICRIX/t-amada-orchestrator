@@ -3,6 +3,7 @@ package com.tamada.travel.orchestrator.dto;
 import com.fasterxml.jackson.annotation.JsonAlias;
 import com.fasterxml.jackson.annotation.JsonProperty;
 import com.tamada.travel.orchestrator.model.BookingType;
+import com.tamada.travel.orchestrator.model.FlightDirection;
 import io.swagger.v3.oas.annotations.media.ArraySchema;
 import io.swagger.v3.oas.annotations.media.Schema;
 import jakarta.validation.Valid;
@@ -72,8 +73,30 @@ public record CreateBookingStepRequest(
         @JsonProperty("durationDays")
         @JsonAlias({"duration_days", "days"})
         @Positive(message = "Duration days must be positive")
-        Integer durationDays
+        Integer durationDays,
+
+        @Schema(description = "Направление рейса (только для FLIGHT); по умолчанию OUTBOUND", example = "OUTBOUND")
+        FlightDirection flightDirection
 ) {
+    public CreateBookingStepRequest {
+        if (type == BookingType.FLIGHT && flightDirection == null) {
+            flightDirection = FlightDirection.OUTBOUND;
+        }
+    }
+
+    public CreateBookingStepRequest(
+            BookingType type, UUID resourceId, BigDecimal price, Integer roomsCount,
+            String checkIn, String checkOut, List<HotelRoomRequest> rooms,
+            String departureDate, String arrivalDate, String insurancePlan, Integer durationDays
+    ) {
+        this(type, resourceId, price, roomsCount, checkIn, checkOut, rooms,
+                departureDate, arrivalDate, insurancePlan, durationDays, null);
+    }
+
+    public CreateBookingStepRequest(BookingType type, UUID resourceId, FlightDirection flightDirection) {
+        this(type, resourceId, BigDecimal.ZERO, null, null, null, null, null, null, null, null, flightDirection);
+    }
+
     public CreateBookingStepRequest(BookingType type, UUID resourceId) {
         this(type, resourceId, BigDecimal.ZERO, null, null, null, null, null, null, null, null);
     }

@@ -144,7 +144,8 @@ public class OrderMapper {
                 step.getType() == BookingType.INSURANCE ? step.getInsurancePlan() : null,
                 step.getType() == BookingType.INSURANCE ? step.getDurationDays() : null,
                 step.getProposedPrice(),
-                step.getPreviousPrice()
+                step.getPreviousPrice(),
+                step.getFlightDirection()
         );
     }
 

@@ -5,6 +5,7 @@ import com.fasterxml.jackson.annotation.JsonProperty;
 import com.tamada.travel.orchestrator.dto.error.StepErrorDetailsResponse;
 import com.tamada.travel.orchestrator.model.BookingStatus;
 import com.tamada.travel.orchestrator.model.BookingType;
+import com.tamada.travel.orchestrator.model.FlightDirection;
 import com.tamada.travel.orchestrator.model.InsurancePlan;
 import io.swagger.v3.oas.annotations.media.ArraySchema;
 import io.swagger.v3.oas.annotations.media.Schema;
@@ -97,7 +98,10 @@ public record BookingStepResponse(
 
         @Schema(description = "Предыдущая цена шага до согласования изменения цены", example = "8000.00")
         @JsonInclude(JsonInclude.Include.NON_NULL)
-        BigDecimal previousPrice
+        BigDecimal previousPrice,
+
+        @Schema(description = "Направление рейса (только для FLIGHT)")
+        FlightDirection flightDirection
 ) {
     public BookingStepResponse(
             UUID id,
@@ -106,7 +110,7 @@ public record BookingStepResponse(
             BookingStatus status,
             String externalId
     ) {
-        this(id, type, resourceId, status, externalId, BigDecimal.ZERO.setScale(2, RoundingMode.HALF_UP), null, null, null, null, null, null, null, null, null, null, null, null, null, null, null);
+        this(id, type, resourceId, status, externalId, BigDecimal.ZERO.setScale(2, RoundingMode.HALF_UP), null, null, null, null, null, null, null, null, null, null, null, null, null, null, null, null);
     }
 
     public BookingStepResponse(
@@ -117,7 +121,7 @@ public record BookingStepResponse(
             String externalId,
             BigDecimal price
     ) {
-        this(id, type, resourceId, status, externalId, price, null, null, null, null, null, null, null, null, null, null, null, null, null, null, null);
+        this(id, type, resourceId, status, externalId, price, null, null, null, null, null, null, null, null, null, null, null, null, null, null, null, null);
     }
 
     public BookingStepResponse(
@@ -130,7 +134,7 @@ public record BookingStepResponse(
             Integer roomsCount,
             List<HotelRoomResponse> rooms
     ) {
-        this(id, type, resourceId, status, externalId, price, roomsCount, null, null, rooms, null, null, null, null, null, null, null, null, null, null, null);
+        this(id, type, resourceId, status, externalId, price, roomsCount, null, null, rooms, null, null, null, null, null, null, null, null, null, null, null, null);
     }
 
     public BookingStepResponse(
@@ -148,7 +152,7 @@ public record BookingStepResponse(
             String cancellationReason,
             StepErrorDetailsResponse errorDetails
     ) {
-        this(id, type, resourceId, status, externalId, price, roomsCount, null, null, rooms, errorCode, errorMessage, userMessage, cancellationReason, errorDetails, null, null, null, null, null, null);
+        this(id, type, resourceId, status, externalId, price, roomsCount, null, null, rooms, errorCode, errorMessage, userMessage, cancellationReason, errorDetails, null, null, null, null, null, null, null);
     }
 
     public BookingStepResponse(
@@ -168,6 +172,6 @@ public record BookingStepResponse(
             String cancellationReason,
             StepErrorDetailsResponse errorDetails
     ) {
-        this(id, type, resourceId, status, externalId, price, roomsCount, checkIn, checkOut, rooms, errorCode, errorMessage, userMessage, cancellationReason, errorDetails, null, null, null, null, null, null);
+        this(id, type, resourceId, status, externalId, price, roomsCount, checkIn, checkOut, rooms, errorCode, errorMessage, userMessage, cancellationReason, errorDetails, null, null, null, null, null, null, null);
     }
 }

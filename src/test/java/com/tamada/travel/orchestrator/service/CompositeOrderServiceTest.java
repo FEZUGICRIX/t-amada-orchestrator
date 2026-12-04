@@ -13,6 +13,7 @@ import com.tamada.travel.orchestrator.exception.OrderNotFoundException;
 import com.tamada.travel.orchestrator.model.BookingStatus;
 import com.tamada.travel.orchestrator.model.BookingStep;
 import com.tamada.travel.orchestrator.model.BookingType;
+import com.tamada.travel.orchestrator.model.FlightDirection;
 import com.tamada.travel.orchestrator.model.CompositeOrder;
 import com.tamada.travel.orchestrator.model.OrderStatus;
 import com.tamada.travel.orchestrator.model.PassengerType;
@@ -147,7 +148,7 @@ class CompositeOrderServiceTest {
 
         List<CreateBookingStepRequest> bookings = List.of(
                 new CreateBookingStepRequest(BookingType.FLIGHT, flightOutId),
-                new CreateBookingStepRequest(BookingType.FLIGHT, flightReturnId),
+                new CreateBookingStepRequest(BookingType.FLIGHT, flightReturnId, FlightDirection.RETURN),
                 validHotelStep(hotelId, BigDecimal.ZERO),
                 new CreateBookingStepRequest(BookingType.INSURANCE, insuranceId),
                 new CreateBookingStepRequest(BookingType.TRANSFER, transferId)
@@ -215,6 +216,8 @@ class CompositeOrderServiceTest {
         assertEquals(flightOutId, response.bookingSteps().get(0).resourceId());
         assertEquals(BookingType.FLIGHT, response.bookingSteps().get(1).type());
         assertEquals(flightReturnId, response.bookingSteps().get(1).resourceId());
+        assertEquals(FlightDirection.OUTBOUND, response.bookingSteps().get(0).flightDirection());
+        assertEquals(FlightDirection.RETURN, response.bookingSteps().get(1).flightDirection());
         assertEquals(BookingType.HOTEL, response.bookingSteps().get(2).type());
         assertEquals(BookingType.INSURANCE, response.bookingSteps().get(3).type());
         assertEquals(BookingType.TRANSFER, response.bookingSteps().get(4).type());
@@ -706,6 +709,7 @@ class CompositeOrderServiceTest {
 
         CompositeOrder order = CompositeOrder.create();
         org.springframework.test.util.ReflectionTestUtils.setField(order, "id", orderId);
+        order.addBookingStep(BookingType.HOTEL, UUID.randomUUID());
         BookingStep transferStep = order.addBookingStep(BookingType.TRANSFER, UUID.randomUUID(), new BigDecimal("2000.00"));
         org.springframework.test.util.ReflectionTestUtils.setField(transferStep, "id", stepId);
 
@@ -716,7 +720,8 @@ class CompositeOrderServiceTest {
         OrderResponse response = service.replaceStep(orderId, stepId, request);
 
         assertNotNull(response);
-        BookingStepResponse updated = response.bookingSteps().getFirst();
+        BookingStepResponse updated = response.bookingSteps().stream()
+                .filter(s -> s.type() == BookingType.TRANSFER).findFirst().orElseThrow();
         assertEquals(newResourceId, updated.resourceId());
         assertEquals(BookingStatus.PENDING, updated.status());
         assertEquals(new BigDecimal("2500.00"), updated.price());
@@ -975,6 +980,86 @@ class CompositeOrderServiceTest {
         service.startOrderAsync(orderId);
 
         verify(sagaLock, times(3)).executeWithLock(eq(orderId), any(java.util.function.Supplier.class));
+    }
+
+    @Test
+    void shouldRejectReplacementTypeMismatchBeforeCompensation() {
+        UUID orderId = UUID.randomUUID();
+        UUID stepId = UUID.randomUUID();
+        var order = CompositeOrder.create();
+        var step = order.addBookingStep(BookingType.FLIGHT, UUID.randomUUID());
+        org.springframework.test.util.ReflectionTestUtils.setField(step, "id", stepId);
+        step.startProcessing();
+        step.confirm("confirmed-flight");
+        when(repository.findById(orderId)).thenReturn(Optional.of(order));
+
+        assertThrows(InvalidBookingDataException.class, () -> service.replaceStep(orderId, stepId,
+                new CreateBookingStepRequest(BookingType.INSURANCE, UUID.randomUUID())));
+
+        assertEquals(BookingStatus.CONFIRMED, step.getStatus());
+        verifyNoInteractions(compensator);
+        verify(repository, never()).save(any());
+    }
+
+    @Test
+    void shouldRejectDuplicateResourceBeforeCompensation() {
+        UUID orderId = UUID.randomUUID();
+        UUID stepId = UUID.randomUUID();
+        var order = CompositeOrder.create();
+        var flight = order.addBookingStep(BookingType.FLIGHT, UUID.randomUUID());
+        var hotel = order.addBookingStep(BookingType.HOTEL, UUID.randomUUID());
+        org.springframework.test.util.ReflectionTestUtils.setField(hotel, "id", stepId);
+        hotel.startProcessing();
+        hotel.confirm("confirmed-hotel");
+        when(repository.findById(orderId)).thenReturn(Optional.of(order));
+
+        assertThrows(InvalidBookingDataException.class, () -> service.replaceStep(orderId, stepId,
+                validHotelStep(flight.getResourceId(), BigDecimal.ZERO)));
+
+        verifyNoInteractions(compensator);
+        verify(repository, never()).save(any());
+    }
+
+    @org.junit.jupiter.params.ParameterizedTest
+    @org.junit.jupiter.params.provider.EnumSource(BookingStatus.class)
+    void shouldValidateDependentTransferBeforeHotelReplacement(BookingStatus transferStatus) {
+        UUID orderId = UUID.randomUUID();
+        UUID stepId = UUID.randomUUID();
+        var order = CompositeOrder.create();
+        var hotel = order.addBookingStep(BookingType.HOTEL, UUID.randomUUID());
+        org.springframework.test.util.ReflectionTestUtils.setField(hotel, "id", stepId);
+        var transfer = order.addBookingStep(BookingType.TRANSFER, UUID.randomUUID());
+        org.springframework.test.util.ReflectionTestUtils.setField(transfer, "status", transferStatus);
+        when(repository.findById(orderId)).thenReturn(Optional.of(order));
+        var request = validHotelStep(UUID.randomUUID(), BigDecimal.ZERO);
+        if (transferStatus == BookingStatus.PENDING || transferStatus == BookingStatus.FAILED
+                || transferStatus == BookingStatus.CANCELLED) {
+            when(repository.save(any())).thenAnswer(invocation -> invocation.getArgument(0));
+            assertDoesNotThrow(() -> service.replaceStep(orderId, stepId, request));
+            assertEquals(request.resourceId(), hotel.getResourceId());
+        } else {
+            assertThrows(InvalidBookingDataException.class, () -> service.replaceStep(orderId, stepId, request));
+            verify(repository, never()).save(any());
+        }
+        verifyNoInteractions(compensator);
+    }
+
+    @Test
+    void shouldPreserveReturnDirectionOnReplacement() {
+        UUID orderId = UUID.randomUUID();
+        UUID stepId = UUID.randomUUID();
+        var order = CompositeOrder.create();
+        var step = order.addBookingStep(BookingType.FLIGHT, UUID.randomUUID());
+        step.setFlightDirection(FlightDirection.RETURN);
+        org.springframework.test.util.ReflectionTestUtils.setField(step, "id", stepId);
+        when(repository.findById(orderId)).thenReturn(Optional.of(order));
+        assertThrows(InvalidBookingDataException.class, () -> service.replaceStep(orderId, stepId,
+                new CreateBookingStepRequest(BookingType.FLIGHT, UUID.randomUUID())));
+        verifyNoInteractions(compensator);
+        var request = new CreateBookingStepRequest(BookingType.FLIGHT, UUID.randomUUID(), FlightDirection.RETURN);
+        when(repository.save(any())).thenAnswer(invocation -> invocation.getArgument(0));
+        var response = service.replaceStep(orderId, stepId, request);
+        assertEquals(FlightDirection.RETURN, response.bookingSteps().getFirst().flightDirection());
     }
 
     private CreateBookingStepRequest validHotelStep(UUID hotelId, BigDecimal price) {

@@ -1,6 +1,7 @@
 package com.tamada.travel.orchestrator.repository;
 
 import com.tamada.travel.orchestrator.model.BookingType;
+import com.tamada.travel.orchestrator.model.FlightDirection;
 import com.tamada.travel.orchestrator.model.CompositeOrder;
 import com.tamada.travel.orchestrator.model.OrderStatus;
 import jakarta.persistence.EntityManager;
@@ -29,6 +30,23 @@ class CompositeOrderRepositoryJpaTest {
 
     @Autowired
     private JdbcTemplate jdbcTemplate;
+
+    @Test
+    void shouldPersistFlightDirections() {
+        var order = CompositeOrder.create();
+        order.addBookingStep(BookingType.FLIGHT, UUID.randomUUID());
+        var returnFlight = order.addBookingStep(BookingType.FLIGHT, UUID.randomUUID());
+        returnFlight.setFlightDirection(FlightDirection.RETURN);
+        entityManager.persist(order);
+        entityManager.flush();
+        var outboundId = order.getBookingSteps().getFirst().getId();
+        var returnId = returnFlight.getId();
+        entityManager.clear();
+
+        var restored = repository.findById(order.getId()).orElseThrow();
+        assertEquals(FlightDirection.OUTBOUND, restored.findBookingStep(outboundId).orElseThrow().getFlightDirection());
+        assertEquals(FlightDirection.RETURN, restored.findBookingStep(returnId).orElseThrow().getFlightDirection());
+    }
 
     @Test
     void shouldFindStuckOrdersByStatusAndUpdatedAtBeforeInAscendingOrder() {

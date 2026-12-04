@@ -143,6 +143,7 @@ public class CompositeOrderService {
             var step = order.addBookingStep(booking.type(), booking.resourceId(), price);
             if (booking.type() == BookingType.FLIGHT) {
                 step.setFlightDates(booking.departureDate(), booking.arrivalDate());
+                step.setFlightDirection(booking.flightDirection());
             } else if (booking.type() == BookingType.INSURANCE && insuranceResult != null) {
                 step.setInsuranceDetails(insuranceResult.plan(), insuranceResult.durationDays());
             } else if (booking.type() == BookingType.HOTEL) {
@@ -420,6 +421,8 @@ public class CompositeOrderService {
                     .orElseThrow(() -> new InvalidBookingDataException("Order does not contain a " + request.type() + " booking step"));
         }
 
+        validator.validateReplacement(order.getBookingSteps(), step, request);
+
         boolean isHotel = step.getType() == BookingType.HOTEL;
         boolean needsCompensation = step.getStatus() == BookingStatus.CONFIRMED
                 || (step.getStatus() == BookingStatus.AWAITING_PRICE_CONFIRMATION
@@ -433,6 +436,8 @@ public class CompositeOrderService {
                 .orElseThrow(() -> new OrderNotFoundException(orderId));
         BookingStep step = order.findBookingStep(targetStepId)
                 .orElseThrow(() -> new InvalidStateTransitionException("Booking step not found: " + targetStepId));
+
+        validator.validateReplacement(order.getBookingSteps(), step, request);
 
         BigDecimal price;
         OrderValidator.InsurancePricingResult insuranceResult = null;

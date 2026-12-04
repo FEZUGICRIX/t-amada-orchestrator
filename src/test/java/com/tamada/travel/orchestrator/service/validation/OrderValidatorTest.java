@@ -5,6 +5,7 @@ import com.tamada.travel.orchestrator.dto.HotelRoomRequest;
 import com.tamada.travel.orchestrator.dto.PassengerRequest;
 import com.tamada.travel.orchestrator.exception.InvalidBookingDataException;
 import com.tamada.travel.orchestrator.model.BookingType;
+import com.tamada.travel.orchestrator.model.FlightDirection;
 import com.tamada.travel.orchestrator.model.PassengerType;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -43,7 +44,7 @@ class OrderValidatorTest {
     void shouldAcceptTwoFlightsInOneOrder() {
         List<CreateBookingStepRequest> bookings = List.of(
                 new CreateBookingStepRequest(BookingType.FLIGHT, UUID.randomUUID()),
-                new CreateBookingStepRequest(BookingType.FLIGHT, UUID.randomUUID())
+                new CreateBookingStepRequest(BookingType.FLIGHT, UUID.randomUUID(), FlightDirection.RETURN)
         );
 
         assertDoesNotThrow(() -> validator.validateBookings(bookings));
@@ -535,6 +536,59 @@ class OrderValidatorTest {
                 null, null, "BASIC", null
         );
         assertThrows(InvalidBookingDataException.class, () -> validator.validateBookingStep(flightWithInsurancePlan));
+    }
+
+    @Test
+    void shouldRequireOutboundEvenWhenReturnExists() {
+        var bookings = List.of(new CreateBookingStepRequest(
+                BookingType.FLIGHT, UUID.randomUUID(), FlightDirection.RETURN));
+        var error = assertThrows(InvalidBookingDataException.class, () -> validator.validateBookings(bookings));
+        assertTrue(error.getMessage().contains("OUTBOUND"));
+    }
+
+    @Test
+    void shouldRejectDuplicateFlightDirections() {
+        var bookings = List.of(
+                new CreateBookingStepRequest(BookingType.FLIGHT, UUID.randomUUID()),
+                new CreateBookingStepRequest(BookingType.FLIGHT, UUID.randomUUID()));
+        var error = assertThrows(InvalidBookingDataException.class, () -> validator.validateBookings(bookings));
+        assertTrue(error.getMessage().contains("directions must not contain duplicates"));
+    }
+
+    @Test
+    void shouldRequireHotelForTransfer() {
+        var bookings = List.of(
+                new CreateBookingStepRequest(BookingType.FLIGHT, UUID.randomUUID()),
+                new CreateBookingStepRequest(BookingType.TRANSFER, UUID.randomUUID()));
+        var error = assertThrows(InvalidBookingDataException.class, () -> validator.validateBookings(bookings));
+        assertTrue(error.getMessage().contains("TRANSFER booking requires a HOTEL"));
+        assertDoesNotThrow(() -> validator.validateBookings(List.of(bookings.get(0), bookings.get(1),
+                validHotelStep(UUID.randomUUID(), BigDecimal.ZERO))));
+    }
+
+    @Test
+    void shouldRejectFlightDirectionOnOtherServices() {
+        var booking = new CreateBookingStepRequest(BookingType.TRANSFER, UUID.randomUUID(), FlightDirection.RETURN);
+        assertThrows(InvalidBookingDataException.class, () -> validator.validateBookingStep(booking));
+    }
+
+    @Test
+    void shouldRejectNullStepAndTypeWithoutNullPointerException() {
+        assertThrows(InvalidBookingDataException.class, () -> validator.validateBookings(Arrays.asList((CreateBookingStepRequest) null)));
+        assertThrows(InvalidBookingDataException.class, () -> validator.validateBookings(List.of(
+                new CreateBookingStepRequest(null, UUID.randomUUID()))));
+    }
+
+    @Test
+    void shouldDeserializeFlightDirectionsAndDefaultLegacyRequests() {
+        var mapper = tools.jackson.databind.json.JsonMapper.builder().build();
+        var outbound = mapper.readValue("{\"type\":\"FLIGHT\",\"resourceId\":\"" + UUID.randomUUID() + "\"}",
+                CreateBookingStepRequest.class);
+        var returnFlight = mapper.readValue("{\"type\":\"FLIGHT\",\"resourceId\":\"" + UUID.randomUUID()
+                + "\",\"flightDirection\":\"RETURN\"}", CreateBookingStepRequest.class);
+        org.junit.jupiter.api.Assertions.assertEquals(FlightDirection.OUTBOUND, outbound.flightDirection());
+        org.junit.jupiter.api.Assertions.assertEquals(FlightDirection.RETURN, returnFlight.flightDirection());
+        assertDoesNotThrow(() -> validator.validateBookings(List.of(returnFlight, outbound)));
     }
 
     private CreateBookingStepRequest validHotelStep(UUID hotelId, BigDecimal price) {

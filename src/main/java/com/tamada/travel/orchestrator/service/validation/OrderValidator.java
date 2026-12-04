@@ -5,6 +5,8 @@ import com.tamada.travel.orchestrator.dto.HotelRoomRequest;
 import com.tamada.travel.orchestrator.dto.PassengerRequest;
 import com.tamada.travel.orchestrator.exception.InvalidBookingDataException;
 import com.tamada.travel.orchestrator.model.BookingStep;
+import com.tamada.travel.orchestrator.model.BookingStatus;
+import com.tamada.travel.orchestrator.model.FlightDirection;
 import com.tamada.travel.orchestrator.model.BookingType;
 import com.tamada.travel.orchestrator.model.InsurancePlan;
 import com.tamada.travel.orchestrator.model.PassengerType;
@@ -36,6 +38,12 @@ public class OrderValidator {
             throw new InvalidBookingDataException("Bookings must not be empty");
         }
 
+        for (var booking : bookings) {
+            if (booking == null || booking.type() == null) {
+                throw new InvalidBookingDataException("Booking step and type must not be null");
+            }
+        }
+
         long distinctResources = bookings.stream()
                 .map(CreateBookingStepRequest::resourceId)
                 .distinct()
@@ -59,8 +67,51 @@ public class OrderValidator {
             throw new InvalidBookingDataException("Booking types must not contain duplicates");
         }
 
+        long outboundCount = bookings.stream()
+                .filter(b -> b.type() == BookingType.FLIGHT && b.flightDirection() == FlightDirection.OUTBOUND)
+                .count();
+        if (outboundCount == 0) {
+            throw new InvalidBookingDataException("OUTBOUND flight booking is mandatory for composite order");
+        }
+        long distinctDirections = bookings.stream()
+                .filter(b -> b.type() == BookingType.FLIGHT)
+                .map(CreateBookingStepRequest::flightDirection).distinct().count();
+        if (distinctDirections != flightCount) {
+            throw new InvalidBookingDataException("Flight directions must not contain duplicates");
+        }
+        if (transferCount > 0 && hotelCount == 0) {
+            throw new InvalidBookingDataException("TRANSFER booking requires a HOTEL booking");
+        }
+
         for (var booking : bookings) {
             validateBookingStep(booking);
+        }
+    }
+
+    public void validateReplacement(
+            List<BookingStep> steps, BookingStep target, CreateBookingStepRequest request
+    ) {
+        if (request.type() != target.getType()) {
+            throw new InvalidBookingDataException("Replacement booking type must match the existing step type");
+        }
+        if (steps.stream().anyMatch(s -> s != target && request.resourceId().equals(s.getResourceId()))) {
+            throw new InvalidBookingDataException("Booking resource IDs must not contain duplicates");
+        }
+        if (target.getType() == BookingType.FLIGHT && request.flightDirection() != target.getFlightDirection()) {
+            throw new InvalidBookingDataException("Replacement flight direction must match the existing step direction");
+        }
+        if (target.getType() == BookingType.TRANSFER && steps.stream().noneMatch(s ->
+                s.getType() == BookingType.HOTEL && s.getStatus() != BookingStatus.CANCELLED
+                        && s.getStatus() != BookingStatus.CANCELLING)) {
+            throw new InvalidBookingDataException("TRANSFER booking requires a HOTEL booking");
+        }
+        if (target.getType() == BookingType.HOTEL && steps.stream().anyMatch(s ->
+                s.getType() == BookingType.TRANSFER
+                        && (s.getStatus() == BookingStatus.CONFIRMED
+                        || s.getStatus() == BookingStatus.PROCESSING
+                        || s.getStatus() == BookingStatus.AWAITING_PRICE_CONFIRMATION
+                        || s.getStatus() == BookingStatus.CANCELLING))) {
+            throw new InvalidBookingDataException("Cancel dependent TRANSFER booking before replacing HOTEL");
         }
     }
 
@@ -105,6 +156,12 @@ public class OrderValidator {
     public void validateBookingStep(CreateBookingStepRequest booking) {
         if (booking == null) {
             throw new InvalidBookingDataException("Booking step must not be null");
+        }
+        if (booking.type() == null) {
+            throw new InvalidBookingDataException("Booking type must not be null");
+        }
+        if (booking.type() != BookingType.FLIGHT && booking.flightDirection() != null) {
+            throw new InvalidBookingDataException("Flight direction can only be specified for FLIGHT bookings");
         }
         if (booking.resourceId() == null) {
             throw new InvalidBookingDataException("Resource id must not be null");

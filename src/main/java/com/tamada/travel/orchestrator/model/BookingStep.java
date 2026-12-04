@@ -43,6 +43,10 @@ public class BookingStep {
     @Column(nullable = false)
     private BookingType type;
 
+    @Enumerated(EnumType.STRING)
+    @Column(name = "flight_direction", length = 20)
+    private FlightDirection flightDirection;
+
     @Column(name = "resource_id", nullable = false)
     private UUID resourceId;
 
@@ -129,6 +133,7 @@ public class BookingStep {
         }
         this.compositeOrder = compositeOrder;
         this.type = type;
+        this.flightDirection = type == BookingType.FLIGHT ? FlightDirection.OUTBOUND : null;
         this.resourceId = resourceId;
         this.price = price != null
                 ? price.setScale(2, RoundingMode.HALF_UP)
@@ -146,6 +151,13 @@ public class BookingStep {
         }
         this.checkIn = normalizedIn;
         this.checkOut = normalizedOut;
+    }
+
+    public void setFlightDirection(FlightDirection flightDirection) {
+        if ((type == BookingType.FLIGHT) != (flightDirection != null)) {
+            throw new InvalidBookingDataException("Flight direction is required only for FLIGHT booking step");
+        }
+        this.flightDirection = flightDirection;
     }
 
     public void setFlightDates(String departureDate, String arrivalDate) {

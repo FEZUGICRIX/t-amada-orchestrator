@@ -114,4 +114,39 @@ class IdempotencyServiceTest {
 
         assertEquals(IdempotencyAcquisition.Outcome.CONFLICT, acquisition.outcome());
     }
+
+    @Test
+    void shouldClassifyRecordFoundAfterConcurrentInsert() {
+        assertInsertRaceOutcome(IdempotencyStatus.COMPLETED, "/orders", "hash", IdempotencyAcquisition.Outcome.REPLAY);
+        assertInsertRaceOutcome(IdempotencyStatus.COMPLETED, "/other", "hash", IdempotencyAcquisition.Outcome.PAYLOAD_MISMATCH);
+        assertInsertRaceOutcome(IdempotencyStatus.COMPLETED, "/orders", "different", IdempotencyAcquisition.Outcome.PAYLOAD_MISMATCH);
+        assertInsertRaceOutcome(IdempotencyStatus.IN_PROGRESS, "/orders", "hash", IdempotencyAcquisition.Outcome.CONFLICT);
+        assertInsertRaceOutcome(IdempotencyStatus.FAILED, "/orders", "hash", IdempotencyAcquisition.Outcome.CONFLICT);
+    }
+
+    @Test
+    void shouldReturnConflictWhenConcurrentInsertRecordIsNotFound() {
+        when(repository.findByKey("race")).thenReturn(Optional.empty());
+        when(repository.save(any())).thenThrow(new org.springframework.dao.DataIntegrityViolationException("duplicate"));
+
+        IdempotencyAcquisition acquisition = service.acquire("race", "/orders", "hash", Duration.ofMinutes(2));
+
+        assertEquals(IdempotencyAcquisition.Outcome.CONFLICT, acquisition.outcome());
+        assertNull(acquisition.record());
+    }
+
+    private void assertInsertRaceOutcome(IdempotencyStatus status, String path, String hash,
+                                         IdempotencyAcquisition.Outcome expected) {
+        reset(repository);
+        IdempotencyRecord winner = new IdempotencyRecord("race", path, hash, status, Instant.now().plusSeconds(60));
+        when(repository.findByKey("race")).thenReturn(Optional.empty(), Optional.of(winner));
+        when(repository.save(any())).thenThrow(new org.springframework.dao.DataIntegrityViolationException("duplicate"));
+
+        IdempotencyAcquisition acquisition = service.acquire("race", "/orders", "hash", Duration.ofMinutes(2));
+
+        assertEquals(expected, acquisition.outcome());
+        assertSame(winner, acquisition.record());
+        verify(repository, times(2)).findByKey("race");
+        verify(repository).save(any());
+    }
 }

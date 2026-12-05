@@ -36,6 +36,8 @@ import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.Executor;
 import java.util.function.Supplier;
 
+import static com.tamada.travel.orchestrator.service.support.OrderAssociations.initializeAssociations;
+
 /**
  * Saga Orchestrator для составного заказа путешествия.
  * Управляет жизненным циклом саги, выполнением прямых шагов (через {@link StepExecutor}),
@@ -230,80 +232,7 @@ public class BookingOrchestrationService {
     }
 
     private CompositeOrder executeSaga(UUID orderId, boolean allowRecoveryFromProcessing) {
-        boolean transitionedToProcessing = inTransaction(() -> {
-            CompositeOrder order = findOrder(orderId);
-            OrderStatus currentStatus = order.getStatus();
-
-            if (currentStatus == OrderStatus.NEW) {
-                order.startProcessing();
-                order.recordOperation(
-                        null, null, "ORDER_PROCESSING", "PROCESSING",
-                        null, null, null,
-                        "Начало процесса бронирования услуг заказа.", null, null
-                );
-                if (outboxService != null) {
-                    initializeAssociations(order);
-                    outboxService.saveOrderProcessingEvent(order);
-                }
-                return true;
-            } else if (currentStatus == OrderStatus.PROCESSING && allowRecoveryFromProcessing) {
-                boolean hadInterruptedSteps = order.getBookingSteps().stream()
-                        .anyMatch(s -> s.getStatus() == BookingStatus.PROCESSING);
-                order.resetProcessingStepsToPending();
-                if (hadInterruptedSteps) {
-                    order.recordOperation(
-                            null, null, "ORDER_RECOVERY", "PROCESSING",
-                            null, null, null,
-                            "Возобновление процесса бронирования зависшего заказа.", null, null
-                    );
-                }
-                return false;
-            } else if (currentStatus == OrderStatus.FAILED) {
-                order.startProcessing();
-                order.clearPendingStepsSkipInfo();
-                order.recordOperation(
-                        null, null, "ORDER_RESUMED", "PROCESSING",
-                        null, null, null,
-                        "Возобновление бронирования заказа после модификации/замены услуг.", null, null
-                );
-                if (outboxService != null) {
-                    initializeAssociations(order);
-                    outboxService.saveOrderProcessingEvent(order);
-                }
-                return true;
-            } else if (currentStatus == OrderStatus.AWAITING_USER_CONFIRMATION) {
-                order.startProcessing();
-                order.clearPendingStepsSkipInfo();
-                order.recordOperation(
-                        null, null, "ORDER_RESUMED", "PROCESSING",
-                        null, null, null,
-                        "Возобновление бронирования заказа после согласования цены.", null, null
-                );
-                if (outboxService != null) {
-                    initializeAssociations(order);
-                    outboxService.saveOrderProcessingEvent(order);
-                }
-                return true;
-            } else if (currentStatus == OrderStatus.COMPLETED
-                    && order.getBookingSteps().stream().anyMatch(s -> s.getStatus() == BookingStatus.PENDING)) {
-                order.startProcessing();
-                order.clearPendingStepsSkipInfo();
-                order.recordOperation(
-                        null, null, "ORDER_RESUMED", "PROCESSING",
-                        null, null, null,
-                        "До-оркестрация добавленных услуг заказа.", null, null
-                );
-                if (outboxService != null) {
-                    initializeAssociations(order);
-                    outboxService.saveOrderProcessingEvent(order);
-                }
-                return true;
-            } else {
-                throw new InvalidStateTransitionException(
-                        "Cannot start or resume order processing from status " + currentStatus
-                );
-            }
-        });
+        boolean transitionedToProcessing = inTransaction(() -> prepareOrderForExecution(orderId, allowRecoveryFromProcessing));
 
         if (transitionedToProcessing && sseService != null) {
             sseService.publishOrderStatus(orderId, OrderStatus.PROCESSING);
@@ -315,38 +244,13 @@ public class BookingOrchestrationService {
             }
 
             if (parallelStepsEnabled) {
-                boolean hasPendingFlight = inTransaction(() -> {
-                    CompositeOrder order = findOrder(orderId);
-                    return order.getBookingSteps().stream()
-                            .anyMatch(s -> s.getType() == BookingType.FLIGHT && s.getStatus() == BookingStatus.PENDING);
-                });
-
-                if (!hasPendingFlight) {
-                    List<BookingStepCommand> parallelBatch = inTransaction(() -> {
-                        CompositeOrder order = findOrder(orderId);
-                        List<BookingStepCommand> batch = new ArrayList<>();
-                        for (BookingStep s : order.getBookingSteps()) {
-                            if (s.getStatus() == BookingStatus.PENDING) {
-                                s.startProcessing();
-                                batch.add(new BookingStepCommand(s.getId(), s.getType(), s.getResourceId()));
-                            }
-                        }
-                        return batch;
-                    });
-
-                    if (parallelBatch.size() > 1) {
-                        boolean batchFailed = executeParallelBatch(orderId, parallelBatch);
-                        if (batchFailed) {
-                            return inTransaction(() -> initializeAssociations(findOrder(orderId)));
-                        }
-                        continue;
-                    } else if (parallelBatch.size() == 1) {
-                        inTransaction(() -> {
-                            CompositeOrder order = findOrder(orderId);
-                            order.resetStepToPending(parallelBatch.getFirst().bookingReference());
-                            return true;
-                        });
+                List<BookingStepCommand> parallelBatch = inTransaction(() -> prepareParallelBatch(orderId));
+                if (!parallelBatch.isEmpty()) {
+                    boolean batchFailed = executeParallelBatch(orderId, parallelBatch);
+                    if (batchFailed) {
+                        return inTransaction(() -> initializeAssociations(findOrder(orderId)));
                     }
+                    continue;
                 }
             }
 
@@ -377,7 +281,8 @@ public class BookingOrchestrationService {
                     orderId,
                     step.bookingReference(),
                     step.type(),
-                    step.resourceId()
+                    step.resourceId(),
+                    this::recordConfirmationHistory
             );
 
             if (result instanceof StepExecutionResult.Success success) {
@@ -398,31 +303,95 @@ public class BookingOrchestrationService {
         }
     }
 
+    private List<BookingStepCommand> prepareParallelBatch(UUID orderId) {
+        CompositeOrder order = findOrder(orderId);
+        List<BookingStep> pendingSteps = order.getBookingSteps().stream()
+                .filter(step -> step.getStatus() == BookingStatus.PENDING)
+                .toList();
+        if (pendingSteps.size() < 2
+                || pendingSteps.stream().anyMatch(step -> step.getType() == BookingType.FLIGHT)) {
+            return List.of();
+        }
+
+        List<BookingStepCommand> batch = new ArrayList<>(pendingSteps.size());
+        for (BookingStep step : pendingSteps) {
+            step.startProcessing();
+            batch.add(new BookingStepCommand(step.getId(), step.getType(), step.getResourceId()));
+        }
+        return batch;
+    }
+
+    private boolean prepareOrderForExecution(UUID orderId, boolean allowRecoveryFromProcessing) {
+        CompositeOrder order = findOrder(orderId);
+        OrderStatus currentStatus = order.getStatus();
+        if (currentStatus == OrderStatus.NEW) {
+            order.startProcessing();
+            recordProcessingStarted(order, "ORDER_PROCESSING", "Начало процесса бронирования услуг заказа.");
+            return true;
+        }
+        if (currentStatus == OrderStatus.PROCESSING && allowRecoveryFromProcessing) {
+            boolean hadInterruptedSteps = order.getBookingSteps().stream()
+                    .anyMatch(step -> step.getStatus() == BookingStatus.PROCESSING);
+            order.resetProcessingStepsToPending();
+            if (hadInterruptedSteps) {
+                order.recordOperation(
+                        null, null, "ORDER_RECOVERY", "PROCESSING", null, null, null,
+                        "Возобновление процесса бронирования зависшего заказа.", null, null
+                );
+            }
+            return false;
+        }
+
+        String resumeMessage;
+        if (currentStatus == OrderStatus.FAILED) {
+            resumeMessage = "Возобновление бронирования заказа после модификации/замены услуг.";
+        } else if (currentStatus == OrderStatus.AWAITING_USER_CONFIRMATION) {
+            resumeMessage = "Возобновление бронирования заказа после согласования цены.";
+        } else if (currentStatus == OrderStatus.COMPLETED
+                && order.getBookingSteps().stream().anyMatch(step -> step.getStatus() == BookingStatus.PENDING)) {
+            resumeMessage = "До-оркестрация добавленных услуг заказа.";
+        } else {
+            throw new InvalidStateTransitionException(
+                    "Cannot start or resume order processing from status " + currentStatus
+            );
+        }
+        order.startProcessing();
+        order.clearPendingStepsSkipInfo();
+        recordProcessingStarted(order, "ORDER_RESUMED", resumeMessage);
+        return true;
+    }
+
+    private void recordProcessingStarted(CompositeOrder order, String operation, String userMessage) {
+        order.recordOperation(null, null, operation, "PROCESSING", null, null, null, userMessage, null, null);
+        if (outboxService != null) {
+            initializeAssociations(order);
+            outboxService.saveOrderProcessingEvent(order);
+        }
+    }
+
     private void recordStepConfirmed(UUID orderId, BookingStepCommand step, StepExecutionResult.Success success) {
         if (metrics != null) {
             metrics.incrementStepExecution(step.type(), BookingStatus.CONFIRMED);
         }
-        inTransaction(() -> {
-            CompositeOrder order = findOrder(orderId);
-            BookingStep bookingStep = findBookingStep(order, step.bookingReference());
-            order.recordOperation(
-                    bookingStep,
-                    step.type(),
-                    "BOOK",
-                    "CONFIRMED",
-                    200,
-                    null,
-                    null,
-                    "Услуга (" + errorMessageResolver.formatServiceName(step.type()) + ") успешно подтверждена внешним сервисом.",
-                    null,
-                    null
-            );
-            return true;
-        });
 
         if (sseService != null) {
             sseService.publishStepStatus(orderId, step.bookingReference(), step.type(), BookingStatus.CONFIRMED, success.externalBookingId().toString());
         }
+    }
+
+    private void recordConfirmationHistory(CompositeOrder order, BookingStep bookingStep) {
+        order.recordOperation(
+                bookingStep,
+                bookingStep.getType(),
+                "BOOK",
+                "CONFIRMED",
+                200,
+                null,
+                null,
+                "Услуга (" + errorMessageResolver.formatServiceName(bookingStep.getType()) + ") успешно подтверждена внешним сервисом.",
+                null,
+                null
+        );
     }
 
     private boolean executeParallelBatch(UUID orderId, List<BookingStepCommand> batch) {
@@ -438,7 +407,8 @@ public class BookingOrchestrationService {
                             orderId,
                             step.bookingReference(),
                             step.type(),
-                            step.resourceId()
+                            step.resourceId(),
+                            this::recordConfirmationHistory
                     );
                     return new StepBatchOutcome(step, res);
                 }, taskExecutor))
@@ -764,23 +734,6 @@ public class BookingOrchestrationService {
         initializeAssociations(order);
         if (outboxService != null) {
             outboxService.saveOrderCompletedEvent(order);
-        }
-        return order;
-    }
-
-    private CompositeOrder initializeAssociations(CompositeOrder order) {
-        if (order.getPassengers() != null) {
-            order.getPassengers().size();
-        }
-        if (order.getOperationHistory() != null) {
-            order.getOperationHistory().size();
-        }
-        if (order.getBookingSteps() != null) {
-            for (BookingStep step : order.getBookingSteps()) {
-                if (step.getRooms() != null) {
-                    step.getRooms().size();
-                }
-            }
         }
         return order;
     }

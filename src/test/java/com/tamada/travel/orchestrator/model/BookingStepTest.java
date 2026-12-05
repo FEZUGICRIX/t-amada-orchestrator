@@ -12,6 +12,52 @@ import static org.junit.jupiter.api.Assertions.*;
 class BookingStepTest {
 
     @Test
+    void replacementRetainsStayDatesWhenOmitted() {
+        BookingStep step = new BookingStep(CompositeOrder.create(), BookingType.HOTEL, UUID.randomUUID());
+        step.setStayDates("2026-12-10", "2026-12-15");
+        step.replace(UUID.randomUUID(), java.math.BigDecimal.TEN);
+        assertEquals("2026-12-10", step.getCheckIn());
+        assertEquals("2026-12-15", step.getCheckOut());
+    }
+
+    @Test
+    void shouldPreserveCancellationInfoWhenNewValuesAreBlankOrNull() {
+        BookingStep step = createStep();
+        step.markSkipped(" original reason ", " original message ");
+        step.markSkipped(null, " ");
+        assertEquals(BookingStatus.PENDING, step.getStatus());
+
+        step.cancelPendingOrFailed(" ", null);
+
+        assertEquals(BookingStatus.CANCELLED, step.getStatus());
+        assertEquals(" original reason ", step.getCancellationReason());
+        assertEquals(" original message ", step.getUserMessage());
+    }
+
+    @Test
+    void shouldOnlyClearProposedPriceWhenCancelledDirectly() {
+        BookingStep direct = createStep();
+        direct.startProcessing();
+        direct.awaitPriceConfirmation(null, new BigDecimal("120.00"));
+        direct.cancelPendingOrFailed("direct reason", "direct message");
+        assertNull(direct.getProposedPrice());
+        assertEquals("direct reason", direct.getCancellationReason());
+        assertEquals("direct message", direct.getUserMessage());
+
+        BookingStep compensated = createStep();
+        compensated.startProcessing();
+        compensated.awaitPriceConfirmation("external-id", new BigDecimal("120.00"));
+        compensated.markSkipped("original reason", "original message");
+        compensated.startCancelling(null);
+        compensated.cancel(null, " ");
+
+        assertEquals(BookingStatus.CANCELLED, compensated.getStatus());
+        assertEquals(new BigDecimal("120.00"), compensated.getProposedPrice());
+        assertEquals("original reason", compensated.getCancellationReason());
+        assertEquals("original message", compensated.getUserMessage());
+    }
+
+    @Test
     void shouldCreateBookingStepWithPendingStatus() {
         CompositeOrder order = CompositeOrder.create();
 

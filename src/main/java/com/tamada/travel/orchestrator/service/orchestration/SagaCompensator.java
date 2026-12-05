@@ -30,6 +30,8 @@ import java.util.Objects;
 import java.util.UUID;
 import java.util.function.Supplier;
 
+import static com.tamada.travel.orchestrator.service.support.OrderAssociations.initializeAssociations;
+
 /**
  * Координатор компенсационных транзакций (Saga Compensator).
  * Отвечает за вызов внешних эндпоинтов /cancel в обратном порядке для подтвержденных шагов,
@@ -325,13 +327,15 @@ public class SagaCompensator {
         long startNanos = System.nanoTime();
         boolean cancelSucceeded = false;
         try {
-            String idempotencyKey = OutgoingIdempotencyKeys.forCancellation(command.externalBookingId());
-            CancelBookingResponse response = clientRegistry.cancel(
-                    command.type(),
-                    new CancelBookingRequest(command.externalBookingId()),
-                    idempotencyKey
-            );
-            responseValidator.validateCancellationResponse(command.externalBookingId(), response);
+            List<String> ids = inTransaction(() -> findBookingStep(orderId, command.stepId()).getExternalIds());
+            if (ids.isEmpty()) ids = List.of(command.externalBookingId().toString());
+            for (String id : ids) {
+                UUID externalBookingId = UUID.fromString(id);
+                CancelBookingResponse response = clientRegistry.cancel(command.type(),
+                        new CancelBookingRequest(externalBookingId),
+                        OutgoingIdempotencyKeys.forCancellation(externalBookingId));
+                responseValidator.validateCancellationResponse(externalBookingId, response);
+            }
             cancelSucceeded = true;
         } catch (ExternalBookingException exception) {
             log.warn(
@@ -411,23 +415,6 @@ public class SagaCompensator {
                     compUserMsg
             );
         }
-    }
-
-    private CompositeOrder initializeAssociations(CompositeOrder order) {
-        if (order.getPassengers() != null) {
-            order.getPassengers().size();
-        }
-        if (order.getOperationHistory() != null) {
-            order.getOperationHistory().size();
-        }
-        if (order.getBookingSteps() != null) {
-            for (BookingStep step : order.getBookingSteps()) {
-                if (step.getRooms() != null) {
-                    step.getRooms().size();
-                }
-            }
-        }
-        return order;
     }
 
     private BookingStep findBookingStep(UUID orderId, UUID stepId) {

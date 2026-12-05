@@ -37,6 +37,35 @@ class CorrelationIdClientInterceptorTest {
     }
 
     @Test
+    void shouldPreserveUuidTraceIdAndEmitEightByteHexSpan() throws IOException {
+        CorrelationIdContext.setCorrelationId("01234567-89AB-CDEF-0123-456789ABCDEF");
+        HttpHeaders headers = new HttpHeaders();
+        HttpRequest request = mock(HttpRequest.class);
+        when(request.getHeaders()).thenReturn(headers);
+
+        interceptor.intercept(request, new byte[0], execution);
+
+        assertTrue(headers.getFirst(CorrelationIdClientInterceptor.HEADER_TRACEPARENT)
+                .matches("00-0123456789abcdef0123456789abcdef-[0-9a-f]{16}-01"));
+    }
+
+    @Test
+    void shouldHashNonUuidCorrelationIdAndPreserveExistingTraceparent() throws Exception {
+        CorrelationIdContext.setCorrelationId("external-request");
+        HttpHeaders headers = new HttpHeaders();
+        HttpRequest request = mock(HttpRequest.class);
+        when(request.getHeaders()).thenReturn(headers);
+        String expectedTrace = java.util.HexFormat.of().formatHex(java.security.MessageDigest
+                .getInstance("SHA-256").digest("external-request".getBytes(java.nio.charset.StandardCharsets.UTF_8)), 0, 16);
+
+        interceptor.intercept(request, new byte[0], execution);
+        String generated = headers.getFirst(CorrelationIdClientInterceptor.HEADER_TRACEPARENT);
+        assertTrue(generated.matches("00-" + expectedTrace + "-[0-9a-f]{16}-01"));
+        interceptor.intercept(request, new byte[0], execution);
+        assertEquals(generated, headers.getFirst(CorrelationIdClientInterceptor.HEADER_TRACEPARENT));
+    }
+
+    @Test
     void shouldInjectExistingCorrelationIdAndOrderIdIntoHeaders() throws IOException {
         String testCorrId = "test-corr-" + UUID.randomUUID();
         UUID testOrderId = UUID.randomUUID();

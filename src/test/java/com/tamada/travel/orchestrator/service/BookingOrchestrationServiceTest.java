@@ -57,6 +57,7 @@ class BookingOrchestrationServiceTest {
 
     private CompositeOrder storedOrder;
     private BookingOrchestrationService service;
+    private final NoOpTransactionManager transactionManager = new NoOpTransactionManager();
 
     @BeforeEach
     void setUp() {
@@ -72,7 +73,7 @@ class BookingOrchestrationServiceTest {
                 new ArrayList<>(clients.values())
         );
         TransactionTemplate transactionTemplate = new TransactionTemplate(
-                new NoOpTransactionManager()
+                transactionManager
         );
 
         CompositeOrderRepository repository = createRepository();
@@ -101,6 +102,92 @@ class BookingOrchestrationServiceTest {
                 Runnable::run
         );
         service.setPartialCompensationEnabled(false);
+    }
+
+    @Test
+    void shouldLeaveOrderRecoverableWithoutCompensationWhenConfirmationHistoryFails() {
+        CompositeOrder order = createOrder(BookingType.HOTEL);
+        stubSuccessfulBooking(order.getBookingSteps().getFirst());
+        var error = new IllegalStateException("History write failed");
+        var resolver = org.mockito.Mockito.mock(UserErrorMessageResolver.class);
+        org.mockito.Mockito.when(resolver.formatServiceName(BookingType.HOTEL)).thenThrow(error);
+        ReflectionTestUtils.setField(service, "errorMessageResolver", resolver);
+        var sse = org.mockito.Mockito.mock(com.tamada.travel.orchestrator.service.sse.OrderSseService.class);
+        ReflectionTestUtils.setField(service, "sseService", sse);
+
+        var thrown = assertThrows(IllegalStateException.class, () -> service.orchestrate(orderId));
+
+        assertSame(error, thrown);
+        assertEquals(OrderStatus.PROCESSING, order.getStatus());
+        assertTrue(cancellationOrder.isEmpty());
+        org.mockito.Mockito.verify(sse, org.mockito.Mockito.never()).publishStepStatus(
+                org.mockito.ArgumentMatchers.eq(orderId), org.mockito.ArgumentMatchers.any(),
+                org.mockito.ArgumentMatchers.any(), org.mockito.ArgumentMatchers.eq(BookingStatus.CONFIRMED),
+                org.mockito.ArgumentMatchers.anyString());
+    }
+
+    @Test
+    void shouldPublishConfirmationOnlyAfterHistoryTransactionCommits() {
+        CompositeOrder order = createOrder(BookingType.HOTEL);
+        BookingStep step = order.getBookingSteps().getFirst();
+        stubSuccessfulBooking(step);
+        var sse = org.mockito.Mockito.mock(com.tamada.travel.orchestrator.service.sse.OrderSseService.class);
+        ReflectionTestUtils.setField(service, "sseService", sse);
+        org.mockito.Mockito.doAnswer(invocation -> {
+            assertTrue(!transactionManager.active);
+            assertTrue(order.getOperationHistory().stream()
+                    .anyMatch(operation -> "BOOK".equals(operation.getOperationType())
+                            && "CONFIRMED".equals(operation.getStatus())));
+            return null;
+        }).when(sse).publishStepStatus(org.mockito.ArgumentMatchers.eq(orderId),
+                org.mockito.ArgumentMatchers.eq(step.getId()), org.mockito.ArgumentMatchers.eq(BookingType.HOTEL),
+                org.mockito.ArgumentMatchers.eq(BookingStatus.CONFIRMED), org.mockito.ArgumentMatchers.anyString());
+
+        service.orchestrate(orderId);
+
+        org.mockito.Mockito.verify(sse).publishStepStatus(orderId, step.getId(), BookingType.HOTEL,
+                BookingStatus.CONFIRMED, step.getExternalId());
+    }
+
+    @Test
+    void shouldPrepareSingletonWithoutRedundantTransactionsInParallelMode() {
+        service.setParallelStepsEnabled(true);
+        CompositeOrder order = createOrder(BookingType.HOTEL);
+        stubSuccessfulBooking(order.getBookingSteps().getFirst());
+
+        service.orchestrate(orderId);
+
+        assertEquals(OrderStatus.COMPLETED, order.getStatus());
+        assertEquals(List.of(BookingType.HOTEL), invocationOrder);
+        assertEquals(8, transactionManager.transactions);
+    }
+
+    @Test
+    void shouldPrepareParallelBatchInOneTransactionAfterFlightBarrier() {
+        service.setParallelStepsEnabled(true);
+        CompositeOrder order = createOrder(BookingType.FLIGHT, BookingType.HOTEL, BookingType.INSURANCE);
+        for (BookingStep step : order.getBookingSteps()) {
+            stubSuccessfulBooking(step);
+        }
+        var flightResponse = clients.get(BookingType.FLIGHT).response;
+        clients.get(BookingType.FLIGHT).respondWith(request -> {
+            assertEquals(BookingStatus.PENDING, order.getBookingSteps().get(1).getStatus());
+            assertEquals(BookingStatus.PENDING, order.getBookingSteps().get(2).getStatus());
+            return flightResponse.apply(request);
+        });
+        var hotelResponse = clients.get(BookingType.HOTEL).response;
+        clients.get(BookingType.HOTEL).respondWith(request -> {
+            assertEquals(BookingStatus.CONFIRMED, order.getBookingSteps().getFirst().getStatus());
+            assertEquals(BookingStatus.PROCESSING, order.getBookingSteps().get(2).getStatus());
+            return hotelResponse.apply(request);
+        });
+
+        service.orchestrate(orderId);
+
+        assertEquals(OrderStatus.COMPLETED, order.getStatus());
+        assertEquals(List.of(BookingType.FLIGHT, BookingType.HOTEL, BookingType.INSURANCE), invocationOrder);
+        assertTrue(order.getBookingSteps().stream().allMatch(step -> step.getStatus() == BookingStatus.CONFIRMED));
+        assertEquals(13, transactionManager.transactions);
     }
 
     @Test
@@ -600,6 +687,51 @@ class BookingOrchestrationServiceTest {
     }
 
     @Test
+    void shouldRecordRecoveryWhenRestartingInterruptedStep() {
+        CompositeOrder order = createOrder(BookingType.FLIGHT);
+        BookingStep flight = order.getBookingSteps().getFirst();
+        order.startProcessing();
+        order.startNextBookingStep().orElseThrow();
+        stubSuccessfulBooking(flight);
+
+        service.recover(orderId);
+
+        assertEquals(OrderStatus.COMPLETED, order.getStatus());
+        var recovery = order.getOperationHistory().stream()
+                .filter(operation -> operation.getOperationType().equals("ORDER_RECOVERY"))
+                .toList();
+        assertEquals(1, recovery.size());
+        assertEquals("Возобновление процесса бронирования зависшего заказа.", recovery.getFirst().getUserMessage());
+        assertTrue(order.getOperationHistory().stream()
+                .noneMatch(operation -> operation.getOperationType().equals("ORDER_PROCESSING")));
+    }
+
+    @Test
+    void shouldResumeCompletedOrderWithAddedServiceWithoutRebookingFlight() {
+        CompositeOrder order = createOrder(BookingType.FLIGHT);
+        BookingStep flight = order.getBookingSteps().getFirst();
+        order.startProcessing();
+        order.startNextBookingStep().orElseThrow().confirm(UUID.randomUUID().toString());
+        order.complete();
+        BookingStep hotel = order.addBookingStep(BookingType.HOTEL, UUID.randomUUID());
+        ReflectionTestUtils.setField(hotel, "id", UUID.randomUUID());
+        hotel.markSkipped("Previous attempt", "Skipped");
+        stubSuccessfulBooking(hotel);
+
+        service.orchestrate(orderId);
+
+        assertEquals(OrderStatus.COMPLETED, order.getStatus());
+        assertEquals(BookingStatus.CONFIRMED, flight.getStatus());
+        assertEquals(BookingStatus.CONFIRMED, hotel.getStatus());
+        assertTrue(clients.get(BookingType.FLIGHT).requests().isEmpty());
+        var resumed = order.getOperationHistory().stream()
+                .filter(operation -> operation.getOperationType().equals("ORDER_RESUMED"))
+                .toList();
+        assertEquals(1, resumed.size());
+        assertEquals("До-оркестрация добавленных услуг заказа.", resumed.getFirst().getUserMessage());
+    }
+
+    @Test
     void shouldFailAllFailedStepsInParallelBatchWithoutLeavingAnyStepProcessing() {
         service.setParallelStepsEnabled(true);
         service.setPartialCompensationEnabled(false);
@@ -856,18 +988,24 @@ class BookingOrchestrationServiceTest {
     }
 
     private static class NoOpTransactionManager implements PlatformTransactionManager {
+        private int transactions;
+        private boolean active;
 
         @Override
         public TransactionStatus getTransaction(TransactionDefinition definition) {
+            transactions++;
+            active = true;
             return new SimpleTransactionStatus();
         }
 
         @Override
         public void commit(TransactionStatus status) {
+            active = false;
         }
 
         @Override
         public void rollback(TransactionStatus status) {
+            active = false;
         }
     }
 }

@@ -281,7 +281,7 @@ class OrderErrorAndSseIntegrationTest {
         CompositeOrder order = CompositeOrder.create();
         org.springframework.test.util.ReflectionTestUtils.setField(order, "id", orderId);
         for (BookingType type : types) {
-            order.addBookingStep(type, UUID.randomUUID());
+            SupplierTestData.prepare(order.addBookingStep(type, UUID.randomUUID()));
             org.springframework.test.util.ReflectionTestUtils.setField(
                     order.getBookingSteps().getLast(),
                     "id",

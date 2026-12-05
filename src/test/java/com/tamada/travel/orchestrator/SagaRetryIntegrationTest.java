@@ -358,7 +358,7 @@ class SagaRetryIntegrationTest {
         CompositeOrder order = CompositeOrder.create();
         ReflectionTestUtils.setField(order, "id", orderId);
         for (BookingType type : types) {
-            order.addBookingStep(type, UUID.randomUUID());
+            SupplierTestData.prepare(order.addBookingStep(type, UUID.randomUUID()));
             ReflectionTestUtils.setField(
                     order.getBookingSteps().getLast(),
                     "id",

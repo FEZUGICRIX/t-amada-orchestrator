@@ -24,6 +24,7 @@ import java.util.List;
 import java.util.Objects;
 import java.util.UUID;
 import java.util.function.Supplier;
+import java.util.function.BiConsumer;
 
 /**
  * Исполнитель отдельного шага бронирования (forward transaction).
@@ -69,6 +70,18 @@ public class StepExecutor {
             BookingType type,
             UUID resourceId
     ) {
+        return executeStep(orderId, bookingReference, type, resourceId, (order, step) -> { });
+    }
+
+    /** Runs the confirmation handler inside the transaction that confirms the step. */
+    public StepExecutionResult executeStep(
+            UUID orderId,
+            UUID bookingReference,
+            BookingType type,
+            UUID resourceId,
+            BiConsumer<CompositeOrder, BookingStep> confirmationHandler
+    ) {
+        Objects.requireNonNull(confirmationHandler, "confirmationHandler");
         long startNanos = System.nanoTime();
         boolean callSucceeded = false;
         try {
@@ -94,17 +107,31 @@ public class StepExecutor {
                     BookingStep step = findBookingStep(orderId, bookingReference);
                     String externalId = response.id() != null ? response.id().toString() : null;
                     step.awaitPriceConfirmation(externalId, resolvedNewPrice);
+                    step.retainExternalIds(response.externalIds());
                     return true;
                 });
                 return new StepExecutionResult.PriceChanged(response.id(), expectedPrice, resolvedNewPrice);
             }
 
             inTransaction(() -> {
-                findBookingStep(orderId, bookingReference).confirm(response.id().toString());
+                CompositeOrder order = findOrder(orderId);
+                BookingStep step = order.findBookingStep(bookingReference)
+                        .orElseThrow(() -> new InvalidStateTransitionException("Booking step not found: " + bookingReference));
+                step.confirm(response.id().toString());
+                step.retainExternalIds(response.externalIds());
+                try {
+                    confirmationHandler.accept(order, step);
+                } catch (RuntimeException exception) {
+                    throw new ConfirmationHistoryException(exception);
+                }
                 return true;
             });
 
             return new StepExecutionResult.Success(response.id());
+        } catch (ConfirmationHistoryException exception) {
+            // The supplier already booked the resource. Leave the saga recoverable with
+            // the same idempotency key rather than treating an audit failure as a booking rejection.
+            throw (RuntimeException) exception.getCause();
         } catch (ExternalBookingException exception) {
             log.warn(
                     "External booking failed: orderId={}, bookingStepId={}, "
@@ -139,80 +166,79 @@ public class StepExecutor {
     }
 
     private BookingInvocation prepareBookingInvocation(UUID orderId, UUID bookingReference, UUID resourceId) {
-        try {
-            return inTransaction(() -> {
-                CompositeOrder order = findOrder(orderId);
-                BookingStep step = order.findBookingStep(bookingReference).orElse(null);
-                int idempotencyEpoch = step != null ? step.getIdempotencyEpoch() : 0;
-                BigDecimal price = (step != null && step.getPrice() != null && step.getPrice().compareTo(BigDecimal.ZERO) > 0)
-                        ? step.getPrice()
-                        : null;
+        return inTransaction(() -> {
+            CompositeOrder order = findOrder(orderId);
+            BookingStep step = order.findBookingStep(bookingReference).orElseThrow(() -> new InvalidStateTransitionException("Booking step not found: " + bookingReference));
+            int idempotencyEpoch = step.getIdempotencyEpoch();
+            BigDecimal price = (step.getPrice() != null && step.getPrice().compareTo(BigDecimal.ZERO) > 0)
+                    ? step.getPrice()
+                    : null;
 
-                List<BookingRequest.RoomDetail> rooms = (step != null && step.getRooms() != null && !step.getRooms().isEmpty())
-                        ? step.getRooms().stream()
-                        .map(r -> new BookingRequest.RoomDetail(
-                                r.getId(),
-                                r.getRoomId(),
-                                r.getVariantId(),
-                                r.getCategory(),
-                                r.getTariff(),
-                                r.getMealType(),
-                                r.getPrice(),
-                                r.getQuantity(),
-                                r.getCancellationPolicy(),
-                                r.getStayConditions()))
-                        .toList()
-                        : null;
+            List<BookingRequest.RoomDetail> rooms = (step.getRooms() != null && !step.getRooms().isEmpty())
+                    ? step.getRooms().stream()
+                    .map(r -> new BookingRequest.RoomDetail(
+                            r.getId(),
+                            r.getRoomId(),
+                            r.getVariantId(),
+                            r.getCategory(),
+                            r.getTariff(),
+                            r.getMealType(),
+                            r.getPrice(),
+                            r.getQuantity(),
+                            r.getCancellationPolicy(),
+                            r.getStayConditions()))
+                    .toList()
+                    : null;
 
-                String checkIn = (step != null && step.getType() == BookingType.HOTEL) ? step.getCheckIn() : null;
-                String checkOut = (step != null && step.getType() == BookingType.HOTEL) ? step.getCheckOut() : null;
-                String departureDate = (step != null && step.getType() == BookingType.FLIGHT) ? step.getDepartureDate() : null;
-                String arrivalDate = (step != null && step.getType() == BookingType.FLIGHT) ? step.getArrivalDate() : null;
-                String insurancePlan = (step != null && step.getType() == BookingType.INSURANCE && step.getInsurancePlan() != null)
-                        ? step.getInsurancePlan().name()
-                        : null;
-                Integer durationDays = (step != null && step.getType() == BookingType.INSURANCE) ? step.getDurationDays() : null;
+            String checkIn = (step.getType() == BookingType.HOTEL) ? step.getCheckIn() : null;
+            String checkOut = (step.getType() == BookingType.HOTEL) ? step.getCheckOut() : null;
+            String departureDate = (step.getType() == BookingType.FLIGHT) ? step.getDepartureDate() : null;
+            String arrivalDate = (step.getType() == BookingType.FLIGHT) ? step.getArrivalDate() : null;
+            String insurancePlan = (step.getType() == BookingType.INSURANCE && step.getInsurancePlan() != null)
+                    ? step.getInsurancePlan().name()
+                    : null;
+            Integer durationDays = (step.getType() == BookingType.INSURANCE) ? step.getDurationDays() : null;
 
-                boolean hasPassengers = order.getPassengers() != null && !order.getPassengers().isEmpty();
-                Integer seatsCount = hasPassengers ? order.calculateSeatsCount() : null;
-                Integer adultsCount = hasPassengers ? order.countPassengersByType(PassengerType.ADULT) : null;
-                Integer childrenCount = hasPassengers ? order.countPassengersByType(PassengerType.CHILD) : null;
-                Integer infantsCount = hasPassengers ? order.countPassengersByType(PassengerType.INFANT) : null;
+            boolean hasPassengers = order.getPassengers() != null && !order.getPassengers().isEmpty();
+            Integer seatsCount = hasPassengers ? order.calculateSeatsCount() : null;
+            Integer adultsCount = hasPassengers ? order.countPassengersByType(PassengerType.ADULT) : null;
+            Integer childrenCount = hasPassengers ? order.countPassengersByType(PassengerType.CHILD) : null;
+            Integer infantsCount = hasPassengers ? order.countPassengersByType(PassengerType.INFANT) : null;
 
-                BookingRequest.CustomerContactDetail contact = (order.getCustomerContact() != null)
-                        ? new BookingRequest.CustomerContactDetail(order.getCustomerContact().getPhone(), order.getCustomerContact().getEmail())
-                        : null;
+            BookingRequest.CustomerContactDetail contact = (order.getCustomerContact() != null)
+                    ? new BookingRequest.CustomerContactDetail(order.getCustomerContact().getPhone(), order.getCustomerContact().getEmail())
+                    : null;
 
-                BookingRequest request = new BookingRequest(
-                        resourceId,
-                        bookingReference,
-                        price,
-                        "RUB",
-                        seatsCount,
-                        adultsCount,
-                        childrenCount,
-                        infantsCount,
-                        checkIn,
-                        checkOut,
-                        departureDate,
-                        arrivalDate,
-                        insurancePlan,
-                        durationDays,
-                        rooms,
-                        contact
-                );
-                String idempotencyKey = OutgoingIdempotencyKeys.forBooking(bookingReference, resourceId, idempotencyEpoch);
-                return new BookingInvocation(request, idempotencyKey);
-            });
-        } catch (Exception ex) {
-            return new BookingInvocation(
-                    new BookingRequest(resourceId, bookingReference),
-                    OutgoingIdempotencyKeys.forBooking(bookingReference, resourceId, 0)
+            BookingRequest request = new BookingRequest(
+                    resourceId,
+                    bookingReference,
+                    price,
+                    "RUB",
+                    seatsCount,
+                    adultsCount,
+                    childrenCount,
+                    infantsCount,
+                    checkIn,
+                    checkOut,
+                    departureDate,
+                    arrivalDate,
+                    insurancePlan,
+                    durationDays,
+                    rooms,
+                    contact
             );
-        }
+            String idempotencyKey = OutgoingIdempotencyKeys.forBooking(bookingReference, resourceId, idempotencyEpoch);
+            return new BookingInvocation(request, idempotencyKey);
+        });
     }
 
     private record BookingInvocation(BookingRequest request, String idempotencyKey) {
+    }
+
+    private static final class ConfirmationHistoryException extends RuntimeException {
+        private ConfirmationHistoryException(RuntimeException cause) {
+            super(cause);
+        }
     }
 
     private BookingStep findBookingStep(UUID orderId, UUID stepId) {

@@ -17,12 +17,13 @@ import org.springframework.web.servlet.mvc.method.annotation.SseEmitter;
 import java.io.IOException;
 import java.time.Duration;
 import java.time.Instant;
+import java.util.ArrayDeque;
 import java.util.Deque;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.UUID;
 import java.util.concurrent.ConcurrentHashMap;
-import java.util.concurrent.ConcurrentLinkedDeque;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.atomic.AtomicLong;
 
@@ -46,7 +47,10 @@ public class OrderSseService {
 
     private final Map<UUID, List<SseEmitter>> emitters = new ConcurrentHashMap<>();
     private final Map<UUID, AtomicLong> eventSequences = new ConcurrentHashMap<>();
-    private final Map<UUID, Deque<SequencedEvent>> eventHistory = new ConcurrentHashMap<>();
+    // Protect history admission, sequence assignment and eviction with one short lock.
+    // Emitter sends and completion callbacks must always run outside this lock.
+    private final Object historyLock = new Object();
+    private final Map<UUID, Deque<SequencedEvent>> eventHistory = new LinkedHashMap<>();
     private final OrderEventBroadcaster broadcaster;
 
     public OrderSseService(OrderEventBroadcaster broadcaster) {
@@ -108,17 +112,26 @@ public class OrderSseService {
             }
         }
 
-        List<SseEmitter> orderEmitters = emitters.computeIfAbsent(orderId, k -> new CopyOnWriteArrayList<>());
-        if (orderEmitters.size() >= MAX_EMITTERS_PER_ORDER) {
+        emitter.onCompletion(() -> removeEmitter(orderId, emitter));
+        emitter.onTimeout(() -> removeEmitter(orderId, emitter));
+        emitter.onError(e -> removeEmitter(orderId, emitter));
+
+        var admitted = new java.util.concurrent.atomic.AtomicBoolean();
+        synchronized (historyLock) {
+            emitters.compute(orderId, (id, current) -> {
+                List<SseEmitter> orderEmitters = current != null ? current : new CopyOnWriteArrayList<>();
+                if (orderEmitters.size() < MAX_EMITTERS_PER_ORDER) {
+                    orderEmitters.add(emitter);
+                    admitted.set(true);
+                }
+                return orderEmitters;
+            });
+        }
+        if (!admitted.get()) {
             log.warn("Max SSE subscribers ({}) reached for order {}", MAX_EMITTERS_PER_ORDER, orderId);
             emitter.completeWithError(new IllegalStateException("Too many active SSE subscribers for order " + orderId));
             return emitter;
         }
-
-        orderEmitters.add(emitter);
-        emitter.onCompletion(() -> removeEmitter(orderId, emitter));
-        emitter.onTimeout(() -> removeEmitter(orderId, emitter));
-        emitter.onError(e -> removeEmitter(orderId, emitter));
 
         sendEphemeralEvent(emitter, "connected", orderId + ":0", Map.of(
                 "orderId", orderId,
@@ -262,9 +275,12 @@ public class OrderSseService {
             return;
         }
         UUID orderId = event.orderId();
-        long seq = eventSequences.computeIfAbsent(orderId, k -> new AtomicLong(0)).incrementAndGet();
-        String eventId = orderId + ":" + seq;
-        recordEvent(orderId, new SequencedEvent(seq, eventId, event));
+        String eventId;
+        synchronized (historyLock) {
+            long seq = eventSequences.computeIfAbsent(orderId, k -> new AtomicLong(0)).incrementAndGet();
+            eventId = orderId + ":" + seq;
+            recordEvent(orderId, new SequencedEvent(seq, eventId, event));
+        }
 
         List<SseEmitter> orderEmitters = emitters.get(orderId);
         if (orderEmitters == null || orderEmitters.isEmpty()) {
@@ -303,8 +319,12 @@ public class OrderSseService {
         if (lastSeq < 0) {
             return false;
         }
-        Deque<SequencedEvent> history = eventHistory.get(orderId);
-        if (history == null || history.isEmpty()) {
+        List<SequencedEvent> history;
+        synchronized (historyLock) {
+            Deque<SequencedEvent> retained = eventHistory.get(orderId);
+            history = retained == null ? List.of() : List.copyOf(retained);
+        }
+        if (history.isEmpty()) {
             return false;
         }
         boolean replayed = false;
@@ -330,19 +350,28 @@ public class OrderSseService {
         }
     }
 
+    // Called only under historyLock. ArrayDeque size/add/remove are constant time.
     private void recordEvent(UUID orderId, SequencedEvent sequencedEvent) {
-        if (eventHistory.size() > MAX_HISTORY_ORDERS && !eventHistory.containsKey(orderId)) {
-            var it = eventHistory.keySet().iterator();
-            if (it.hasNext()) {
-                UUID evictId = it.next();
-                eventHistory.remove(evictId);
-                eventSequences.remove(evictId);
+        Deque<SequencedEvent> deque = eventHistory.get(orderId);
+        if (deque == null) {
+            if (eventHistory.size() >= MAX_HISTORY_ORDERS) {
+                var oldest = eventHistory.keySet().iterator();
+                UUID evicted = oldest.next();
+                oldest.remove();
+                discardUnusedSequence(evicted);
             }
+            deque = new ArrayDeque<>(MAX_EVENT_HISTORY_PER_ORDER);
+            eventHistory.put(orderId, deque);
         }
-        Deque<SequencedEvent> deque = eventHistory.computeIfAbsent(orderId, k -> new ConcurrentLinkedDeque<>());
+        if (deque.size() == MAX_EVENT_HISTORY_PER_ORDER) {
+            deque.removeFirst();
+        }
         deque.addLast(sequencedEvent);
-        while (deque.size() > MAX_EVENT_HISTORY_PER_ORDER) {
-            deque.pollFirst();
+    }
+
+    private void discardUnusedSequence(UUID orderId) {
+        if (!eventHistory.containsKey(orderId) && !emitters.containsKey(orderId)) {
+            eventSequences.remove(orderId);
         }
     }
 
@@ -372,7 +401,11 @@ public class OrderSseService {
     }
 
     private void completeEmitters(UUID orderId) {
-        List<SseEmitter> orderEmitters = emitters.remove(orderId);
+        List<SseEmitter> orderEmitters;
+        synchronized (historyLock) {
+            orderEmitters = emitters.remove(orderId);
+            discardUnusedSequence(orderId);
+        }
         if (orderEmitters != null) {
             for (SseEmitter emitter : orderEmitters) {
                 try {
@@ -384,12 +417,12 @@ public class OrderSseService {
     }
 
     private void removeEmitter(UUID orderId, SseEmitter emitter) {
-        List<SseEmitter> orderEmitters = emitters.get(orderId);
-        if (orderEmitters != null) {
-            orderEmitters.remove(emitter);
-            if (orderEmitters.isEmpty()) {
-                emitters.remove(orderId, orderEmitters);
-            }
+        synchronized (historyLock) {
+            emitters.computeIfPresent(orderId, (id, orderEmitters) -> {
+                orderEmitters.remove(emitter);
+                return orderEmitters.isEmpty() ? null : orderEmitters;
+            });
+            discardUnusedSequence(orderId);
         }
     }
 

@@ -392,7 +392,7 @@ class PartialCompensationIntegrationTest {
         ReflectionTestUtils.setField(order, "id", orderId);
 
         for (BookingType type : types) {
-            order.addBookingStep(type, UUID.randomUUID(), new BigDecimal("10000.00"));
+            SupplierTestData.prepare(order.addBookingStep(type, UUID.randomUUID(), new BigDecimal("10000.00")));
             BookingStep step = order.getBookingSteps().getLast();
             ReflectionTestUtils.setField(step, "id", UUID.randomUUID());
         }

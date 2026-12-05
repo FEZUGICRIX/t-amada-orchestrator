@@ -1,7 +1,10 @@
 package com.tamada.travel.orchestrator.service;
 
 import com.tamada.travel.orchestrator.dto.outbox.OrderCreatedOutboxPayload;
+import com.tamada.travel.orchestrator.model.BookingStep;
+import com.tamada.travel.orchestrator.model.BookingType;
 import com.tamada.travel.orchestrator.model.CompositeOrder;
+import com.tamada.travel.orchestrator.model.HotelRoom;
 import com.tamada.travel.orchestrator.model.OutboxMessage;
 import com.tamada.travel.orchestrator.model.OutboxStatus;
 import com.tamada.travel.orchestrator.model.Passenger;
@@ -24,9 +27,10 @@ import tools.jackson.databind.json.JsonMapper;
 
 import java.time.Clock;
 import java.time.Instant;
+import java.time.temporal.ChronoUnit;
 import java.util.ArrayList;
-import java.util.EnumMap;
 import java.util.List;
+import java.util.LinkedHashMap;
 import java.util.Map;
 import java.util.UUID;
 
@@ -113,8 +117,9 @@ public class OutboxService {
     }
 
     private void doSaveMessageStatuses(List<OutboxMessage> messages) {
-        Map<OutboxStatus, List<UUID>> terminalIdsByStatus = new EnumMap<>(OutboxStatus.class);
-        Map<OutboxStatus, Instant> processedAtByStatus = new EnumMap<>(OutboxStatus.class);
+        List<UUID> sentIds = new ArrayList<>();
+        Map<Instant, List<UUID>> sentIdsByDay = new LinkedHashMap<>();
+        Instant processedAt = null;
         List<OutboxMessage> individualSaves = new ArrayList<>();
 
         for (OutboxMessage message : messages) {
@@ -123,26 +128,44 @@ public class OutboxService {
                 continue;
             }
             if (message.getStatus() == OutboxStatus.SENT) {
-                terminalIdsByStatus.computeIfAbsent(OutboxStatus.SENT, ignored -> new ArrayList<>())
-                        .add(message.getId());
-                if (message.getProcessedAt() != null) {
-                    processedAtByStatus.putIfAbsent(OutboxStatus.SENT, message.getProcessedAt());
+                if (message.getCreatedAt() == null) {
+                    // Preserve callers that supply detached messages without the immutable partition key.
+                    sentIds.add(message.getId());
+                } else {
+                    Instant day = message.getCreatedAt().truncatedTo(ChronoUnit.DAYS);
+                    sentIdsByDay.computeIfAbsent(day, ignored -> new ArrayList<>()).add(message.getId());
+                }
+                if (processedAt == null && message.getProcessedAt() != null) {
+                    processedAt = message.getProcessedAt();
                 }
             } else {
-                // Retry schedules (PENDING with retryCount/nextRetryAt/lastError), FAILED, DEAD_LETTER
-                // persist full error/retry metadata via saveAll
                 individualSaves.add(message);
             }
         }
 
-        for (Map.Entry<OutboxStatus, List<UUID>> entry : terminalIdsByStatus.entrySet()) {
-            OutboxStatus status = entry.getKey();
-            Instant processedAt = processedAtByStatus.getOrDefault(status, Instant.now(clock));
-            outboxRepository.updateStatusByIds(entry.getValue(), status, processedAt);
+        Instant batchProcessedAt = processedAt != null ? processedAt : Instant.now(clock);
+        for (Map.Entry<Instant, List<UUID>> entry : sentIdsByDay.entrySet()) {
+            outboxRepository.updateStatusByIdsAndCreatedAtRange(entry.getValue(), OutboxStatus.SENT,
+                    batchProcessedAt, entry.getKey(), entry.getKey().plus(1, ChronoUnit.DAYS));
+        }
+        if (!sentIds.isEmpty()) {
+            outboxRepository.updateStatusByIds(sentIds, OutboxStatus.SENT, batchProcessedAt);
         }
 
         if (!individualSaves.isEmpty()) {
-            outboxRepository.saveAll(individualSaves);
+            List<OutboxMessage> fallbackSaves = new ArrayList<>();
+            for (OutboxMessage message : individualSaves) {
+                if (message.getId() == null || message.getCreatedAt() == null
+                        || outboxRepository.updateDeliveryMetadata(
+                        message.getId(), message.getCreatedAt(), message.getStatus(), message.getProcessedAt(),
+                        message.getRetryCount(), message.getNextRetryAt(), message.getLastError()) == 0) {
+                    // Retain legacy merge/persist behavior for new or incomplete detached instances.
+                    fallbackSaves.add(message);
+                }
+            }
+            if (!fallbackSaves.isEmpty()) {
+                outboxRepository.saveAll(fallbackSaves);
+            }
         }
     }
 
@@ -220,20 +243,7 @@ public class OutboxService {
                 .count();
 
         var passengerPayloads = passengers.stream()
-                .map(p -> {
-                    String maskedDoc = OrderCreatedOutboxPayload.PassengerPayload.maskDocument(p.getDocumentNumber());
-                    return new OrderCreatedOutboxPayload.PassengerPayload(
-                            p.getId(),
-                            p.getType(),
-                            p.getFirstName(),
-                            p.getLastName(),
-                            p.getBirthDate(),
-                            p.getCitizenship(),
-                            p.getDocumentType(),
-                            maskedDoc,
-                            maskedDoc
-                    );
-                })
+                .map(this::buildPassengerPayload)
                 .toList();
 
         var groupComposition = new OrderCreatedOutboxPayload.GroupCompositionPayload(
@@ -244,65 +254,11 @@ public class OutboxService {
                 passengerPayloads
         );
 
-        OrderCreatedOutboxPayload.CustomerContactPayload contactPayload = null;
-        try {
-            if (order.getCustomerContact() != null && org.hibernate.Hibernate.isInitialized(order.getCustomerContact())) {
-                contactPayload = new OrderCreatedOutboxPayload.CustomerContactPayload(
-                        order.getCustomerContact().getPhone(),
-                        order.getCustomerContact().getEmail()
-                );
-            }
-        } catch (Exception e) {
-            log.debug("CustomerContact not initialized for outbox order {}: {}", order.getId(), e.getMessage());
-        }
+        var contactPayload = buildContactPayload(order);
 
-        var steps = order.getBookingSteps() != null ? order.getBookingSteps() : List.<com.tamada.travel.orchestrator.model.BookingStep>of();
+        var steps = order.getBookingSteps() != null ? order.getBookingSteps() : List.<BookingStep>of();
         var selectedOptions = steps.stream()
-                .map(step -> {
-                    Integer roomsCount = null;
-                    String checkIn = null;
-                    String checkOut = null;
-                    List<OrderCreatedOutboxPayload.HotelRoomPayload> roomPayloads = null;
-                    if (step.getType() == com.tamada.travel.orchestrator.model.BookingType.HOTEL) {
-                        checkIn = step.getCheckIn();
-                        checkOut = step.getCheckOut();
-                        try {
-                            if (step.getRooms() != null && !step.getRooms().isEmpty()) {
-                                roomsCount = step.getRoomsCount();
-                                roomPayloads = step.getRooms().stream()
-                                        .map(r -> new OrderCreatedOutboxPayload.HotelRoomPayload(
-                                                r.getId(),
-                                                r.getRoomId(),
-                                                r.getVariantId(),
-                                                r.getCategory(),
-                                                r.getTariff(),
-                                                r.getMealType(),
-                                                r.getPrice(),
-                                                r.getQuantity(),
-                                                r.getCancellationPolicy(),
-                                                r.getStayConditions()))
-                                        .toList();
-                            }
-                        } catch (Exception e) {
-                            // ignore uninitialized lazy rooms when detached
-                        }
-                    }
-                    return new OrderCreatedOutboxPayload.SelectedOptionPayload(
-                            step.getId(),
-                            step.getType(),
-                            step.getResourceId(),
-                            step.getStatus(),
-                            step.getPrice(),
-                            roomsCount,
-                            checkIn,
-                            checkOut,
-                            roomPayloads,
-                            step.getType() == com.tamada.travel.orchestrator.model.BookingType.FLIGHT ? step.getDepartureDate() : null,
-                            step.getType() == com.tamada.travel.orchestrator.model.BookingType.FLIGHT ? step.getArrivalDate() : null,
-                            step.getType() == com.tamada.travel.orchestrator.model.BookingType.INSURANCE ? step.getInsurancePlan() : null,
-                            step.getType() == com.tamada.travel.orchestrator.model.BookingType.INSURANCE ? step.getDurationDays() : null,
-                            step.getProposedPrice());
-                })
+                .map(this::buildSelectedOptionPayload)
                 .toList();
 
         return new OrderCreatedOutboxPayload(
@@ -318,5 +274,85 @@ public class OutboxService {
                 order.getFailureReason(),
                 order.getUserMessage()
         );
+    }
+
+    private OrderCreatedOutboxPayload.PassengerPayload buildPassengerPayload(Passenger passenger) {
+        String maskedDoc = OrderCreatedOutboxPayload.PassengerPayload.maskDocument(passenger.getDocumentNumber());
+        return new OrderCreatedOutboxPayload.PassengerPayload(
+                passenger.getId(),
+                passenger.getType(),
+                passenger.getFirstName(),
+                passenger.getLastName(),
+                passenger.getBirthDate(),
+                passenger.getCitizenship(),
+                passenger.getDocumentType(),
+                maskedDoc,
+                maskedDoc
+        );
+    }
+
+    private OrderCreatedOutboxPayload.CustomerContactPayload buildContactPayload(CompositeOrder order) {
+        OrderCreatedOutboxPayload.CustomerContactPayload contactPayload = null;
+        try {
+            if (order.getCustomerContact() != null && org.hibernate.Hibernate.isInitialized(order.getCustomerContact())) {
+                contactPayload = new OrderCreatedOutboxPayload.CustomerContactPayload(
+                        order.getCustomerContact().getPhone(),
+                        order.getCustomerContact().getEmail()
+                );
+            }
+        } catch (Exception e) {
+            log.debug("CustomerContact not initialized for outbox order {}: {}", order.getId(), e.getMessage());
+        }
+        return contactPayload;
+    }
+
+    private OrderCreatedOutboxPayload.SelectedOptionPayload buildSelectedOptionPayload(BookingStep step) {
+        Integer roomsCount = null;
+        String checkIn = null;
+        String checkOut = null;
+        List<OrderCreatedOutboxPayload.HotelRoomPayload> roomPayloads = null;
+        if (step.getType() == BookingType.HOTEL) {
+            checkIn = step.getCheckIn();
+            checkOut = step.getCheckOut();
+            try {
+                if (step.getRooms() != null && !step.getRooms().isEmpty()) {
+                    roomsCount = step.getRoomsCount();
+                    roomPayloads = step.getRooms().stream()
+                            .map(this::buildHotelRoomPayload)
+                            .toList();
+                }
+            } catch (Exception e) {
+                // ignore uninitialized lazy rooms when detached
+            }
+        }
+        return new OrderCreatedOutboxPayload.SelectedOptionPayload(
+                step.getId(),
+                step.getType(),
+                step.getResourceId(),
+                step.getStatus(),
+                step.getPrice(),
+                roomsCount,
+                checkIn,
+                checkOut,
+                roomPayloads,
+                step.getType() == BookingType.FLIGHT ? step.getDepartureDate() : null,
+                step.getType() == BookingType.FLIGHT ? step.getArrivalDate() : null,
+                step.getType() == BookingType.INSURANCE ? step.getInsurancePlan() : null,
+                step.getType() == BookingType.INSURANCE ? step.getDurationDays() : null,
+                step.getProposedPrice());
+    }
+
+    private OrderCreatedOutboxPayload.HotelRoomPayload buildHotelRoomPayload(HotelRoom room) {
+        return new OrderCreatedOutboxPayload.HotelRoomPayload(
+                room.getId(),
+                room.getRoomId(),
+                room.getVariantId(),
+                room.getCategory(),
+                room.getTariff(),
+                room.getMealType(),
+                room.getPrice(),
+                room.getQuantity(),
+                room.getCancellationPolicy(),
+                room.getStayConditions());
     }
 }

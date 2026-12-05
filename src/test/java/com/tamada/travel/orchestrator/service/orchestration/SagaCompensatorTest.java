@@ -68,6 +68,42 @@ class SagaCompensatorTest {
         });
     }
 
+    @org.junit.jupiter.params.ParameterizedTest
+    @org.junit.jupiter.params.provider.ValueSource(booleans = {false, true})
+    void shouldCancelEveryHotelReservation(boolean failSecond) {
+        SagaCompensator compensator = new SagaCompensator(clientRegistry, responseValidator, repository,
+                transactionTemplate, errorMessageResolver, sseService, stepErrorMapper, null, null, null);
+        UUID orderId = UUID.randomUUID(), stepId = UUID.randomUUID();
+        UUID first = UUID.randomUUID(), second = UUID.randomUUID();
+        CompositeOrder order = CompositeOrder.create();
+        ReflectionTestUtils.setField(order, "id", orderId);
+        var hotel = order.addBookingStep(BookingType.HOTEL, UUID.randomUUID(), BigDecimal.TEN);
+        ReflectionTestUtils.setField(hotel, "id", stepId);
+        hotel.startProcessing();
+        hotel.confirm(first.toString());
+        hotel.retainExternalIds(java.util.List.of(first, second));
+        when(repository.findById(orderId)).thenReturn(Optional.of(order));
+        if (failSecond) {
+            when(clientRegistry.cancel(eq(BookingType.HOTEL),
+                    eq(new com.tamada.travel.orchestrator.client.dto.CancelBookingRequest(first)), anyString()))
+                    .thenReturn(null);
+            when(clientRegistry.cancel(eq(BookingType.HOTEL),
+                    eq(new com.tamada.travel.orchestrator.client.dto.CancelBookingRequest(second)), anyString()))
+                    .thenThrow(new ExternalBookingException(HttpStatus.SERVICE_UNAVAILABLE, BookingType.HOTEL,
+                            ExternalBookingErrorType.SYSTEM_FAILURE, "unavailable", "/cancel", null))
+                    .thenReturn(null);
+            assertThrows(ExternalBookingException.class,
+                    () -> compensator.compensateSingleStep(orderId, stepId, "replace", "replace"));
+            org.junit.jupiter.api.Assertions.assertEquals(BookingStatus.CANCELLING, hotel.getStatus());
+        }
+        compensator.compensateSingleStep(orderId, stepId, "replace", "replace");
+        verify(clientRegistry, times(failSecond ? 2 : 1)).cancel(eq(BookingType.HOTEL),
+                eq(new com.tamada.travel.orchestrator.client.dto.CancelBookingRequest(first)), anyString());
+        verify(clientRegistry, times(failSecond ? 2 : 1)).cancel(eq(BookingType.HOTEL),
+                eq(new com.tamada.travel.orchestrator.client.dto.CancelBookingRequest(second)), anyString());
+        org.junit.jupiter.api.Assertions.assertEquals(BookingStatus.CANCELLED, hotel.getStatus());
+    }
+
     @Test
     void shouldStopOnFirstFailureWhenContinueOnFailureIsFalse() {
         SagaCompensationProperties properties = new SagaCompensationProperties(

@@ -118,7 +118,7 @@ class OutboxEventPublisherTest {
     }
 
     @Test
-    void shouldStopWithoutExtraQueryWhenSliceHasNoNextEvenIfBatchIsFull() {
+    void shouldRefetchAfterLastSliceBecauseSentHeadsCanReleaseSuccessors() {
         OutboxKafkaProperties batchOfTwo = new OutboxKafkaProperties(
                 true, "tamada.order-events", false, "tamada.order-events.DLQ", 2,
                 Duration.ofSeconds(2), Duration.ofSeconds(1), Duration.ofSeconds(2)
@@ -138,7 +138,7 @@ class OutboxEventPublisherTest {
         int publishedCount = smallBatchPublisher.publishPendingEvents();
 
         assertEquals(2, publishedCount);
-        verify(outboxService, times(1)).fetchPendingBatch(2);
+        verify(outboxService, times(2)).fetchPendingBatch(2);
         verify(outboxService, times(1)).saveMessageStatuses(List.of(m1, m2));
     }
 
@@ -164,7 +164,7 @@ class OutboxEventPublisherTest {
         int publishedCount = singleBatchPublisher.publishPendingEvents();
 
         assertEquals(2, publishedCount);
-        verify(outboxService, times(2)).fetchPendingBatch(1);
+        verify(outboxService, times(3)).fetchPendingBatch(1);
         verify(outboxService).saveMessageStatuses(List.of(m1));
         verify(outboxService).saveMessageStatuses(List.of(m2));
     }
@@ -315,6 +315,98 @@ class OutboxEventPublisherTest {
         assertTrue(ex.getMessage().contains("locked"));
         verifyNoInteractions(outboxService);
         verifyNoInteractions(kafkaTemplate);
+    }
+
+    @Test
+    void shouldStopBeforeNextSendWhenLeaseReserveIsReachedAndPersistCompletedPrefix() {
+        var ticks = new java.util.concurrent.atomic.AtomicLong();
+        OutboxEventPublisher bounded = new OutboxEventPublisher(outboxService, kafkaTemplate, properties,
+                null, FIXED_CLOCK, ticks::get);
+        OutboxMessage first = createMessage(UUID.randomUUID(), "first", "ORDER_CREATED", "{}");
+        OutboxMessage second = createMessage(UUID.randomUUID(), "second", "ORDER_CREATED", "{}");
+        when(outboxService.fetchPendingBatch(10))
+                .thenReturn(new SliceImpl<>(List.of(first, second), PageRequest.of(0, 10), true));
+        when(kafkaTemplate.send(any(ProducerRecord.class))).thenAnswer(invocation -> {
+            ticks.set(Duration.ofMinutes(2).minusSeconds(1).toNanos());
+            return completedSendFuture("tamada.order-events", "first", "{}");
+        });
+
+        assertEquals(1, bounded.publishPendingEvents());
+
+        assertEquals(OutboxStatus.SENT, first.getStatus());
+        assertEquals(OutboxStatus.PENDING, second.getStatus());
+        verify(kafkaTemplate, times(1)).send(any(ProducerRecord.class));
+        verify(outboxService).saveMessageStatuses(List.of(first));
+        verify(outboxService, times(1)).fetchPendingBatch(10);
+    }
+
+    @Test
+    void shouldLeaveMessagesUntouchedWhenFetchUsesRemainingLeaseBudget() {
+        var ticks = new java.util.concurrent.atomic.AtomicLong();
+        OutboxEventPublisher bounded = new OutboxEventPublisher(outboxService, kafkaTemplate, properties,
+                null, FIXED_CLOCK, ticks::get);
+        OutboxMessage message = createMessage(UUID.randomUUID(), "order", "ORDER_CREATED", "{}");
+        when(outboxService.fetchPendingBatch(10)).thenAnswer(invocation -> {
+            ticks.set(Duration.ofMinutes(2).toNanos());
+            return new SliceImpl<>(List.of(message), PageRequest.of(0, 10), false);
+        });
+
+        assertEquals(0, bounded.publishPendingEvents());
+
+        assertEquals(OutboxStatus.PENDING, message.getStatus());
+        verifyNoInteractions(kafkaTemplate);
+        verify(outboxService, never()).saveMessageStatuses(any());
+    }
+
+    @Test
+    void shouldDrainSameAggregateSuccessorsEvenWhenEachHeadSliceHasNoNext() {
+        OutboxMessage first = createMessage(UUID.randomUUID(), "same-order", "FIRST", "{}");
+        OutboxMessage second = createMessage(UUID.randomUUID(), "same-order", "SECOND", "{}");
+        when(outboxService.fetchPendingBatch(10))
+                .thenReturn(new SliceImpl<>(List.of(first), PageRequest.of(0, 10), false))
+                .thenReturn(new SliceImpl<>(List.of(second), PageRequest.of(0, 10), false))
+                .thenReturn(new SliceImpl<>(List.of(), PageRequest.of(0, 10), false));
+        when(kafkaTemplate.send(any(ProducerRecord.class)))
+                .thenReturn(completedSendFuture("tamada.order-events", "same-order", "{}"));
+
+        assertEquals(2, publisher.publishPendingEvents());
+
+        assertEquals(OutboxStatus.SENT, first.getStatus());
+        assertEquals(OutboxStatus.SENT, second.getStatus());
+        var ordered = inOrder(outboxService);
+        ordered.verify(outboxService).saveMessageStatuses(List.of(first));
+        ordered.verify(outboxService).saveMessageStatuses(List.of(second));
+    }
+
+    @Test
+    void shouldReservePrimaryDlqAndPersistenceBeforeFetchingWithoutAffectingDirectPublish() {
+        OutboxKafkaProperties shortLease = new OutboxKafkaProperties(
+                true, "events", true, "events.DLQ", 10, Duration.ofSeconds(2), Duration.ofSeconds(1),
+                Duration.ofSeconds(2), Duration.ofSeconds(37), Duration.ZERO);
+        OutboxEventPublisher bounded = new OutboxEventPublisher(outboxService, kafkaTemplate, shortLease,
+                null, FIXED_CLOCK);
+
+        assertEquals(0, bounded.publishPendingEvents());
+        verifyNoInteractions(outboxService, kafkaTemplate);
+
+        OutboxMessage message = createMessage(UUID.randomUUID(), "order", "ORDER_CREATED", "{}");
+        when(kafkaTemplate.send(any(ProducerRecord.class)))
+                .thenReturn(completedSendFuture("events", "order", "{}"));
+        assertTrue(bounded.publishSingleMessage(message));
+        verify(outboxService).saveMessageStatus(message);
+    }
+
+    @Test
+    void shouldBoundRepeatedHeadRefetchesToTwentyBatches() {
+        when(outboxService.fetchPendingBatch(10)).thenAnswer(invocation -> new SliceImpl<>(
+                List.of(createMessage(UUID.randomUUID(), "same-order", "NEXT", "{}")),
+                PageRequest.of(0, 10), false));
+        when(kafkaTemplate.send(any(ProducerRecord.class)))
+                .thenReturn(completedSendFuture("tamada.order-events", "same-order", "{}"));
+
+        assertEquals(20, publisher.publishPendingEvents());
+        verify(outboxService, times(20)).fetchPendingBatch(10);
+        verify(kafkaTemplate, times(20)).send(any(ProducerRecord.class));
     }
 
     private OutboxMessage createMessage(UUID id, String aggregateId, String eventType, String payload) {

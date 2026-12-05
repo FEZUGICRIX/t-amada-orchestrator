@@ -15,6 +15,7 @@ import tools.jackson.databind.json.JsonMapper;
 
 import java.io.IOException;
 import java.time.Instant;
+import java.nio.charset.StandardCharsets;
 
 import static org.junit.jupiter.api.Assertions.*;
 import static org.mockito.ArgumentMatchers.*;
@@ -162,4 +163,106 @@ class IdempotencyFilterTest {
         assertNotEquals(hashStartAsync, hashStartPut);
         assertEquals(hashOrdered1, hashOrdered2);
     }
+    @Test
+    void shouldPreserveFingerprintEncodingAndRepeatedQueryValueOrder() throws Exception {
+        MockHttpServletRequest request = new MockHttpServletRequest("POST", "/api/v1/orders");
+        request.setContent("{}".getBytes(StandardCharsets.UTF_8));
+        request.setQueryString("flag&a=1&empty=&a=2");
+        String original = captureFingerprint(request);
+
+        assertEquals("6c6aede2d035ea3473ef029cf521a02e7201d0efbcd833590301e964a39aba13", original);
+        request.setQueryString("empty=&a=1&a=2&flag");
+        assertEquals(original, captureFingerprint(request));
+        request.setQueryString("empty=&a=2&a=1&flag");
+        assertNotEquals(original, captureFingerprint(request));
+        request.setQueryString("empty=&a=1&a=2&flag=");
+        assertNotEquals(original, captureFingerprint(request));
+    }
+
+    @Test
+    void shouldHashRawQueryWithoutDecodingAndExcludeFormBodyParameters() throws Exception {
+        MockHttpServletRequest request = new MockHttpServletRequest("POST", "/api/v1/orders");
+        request.setQueryString("q=a%20b");
+        assertEquals("9762b629f26bfbe47ca2fd4db953e648213195734cb011d1cb724f961d22e1df",
+                captureFingerprint(request));
+        request.setQueryString("q=a+b");
+        String plusEncoded = captureFingerprint(request);
+        request.setQueryString("q=a%20b");
+        assertNotEquals(plusEncoded, captureFingerprint(request));
+
+        request.setQueryString(null);
+        request.addParameter("q", "from-body");
+        request.setContentType("Application/X-Www-Form-Urlencoded; charset=UTF-8");
+        String formFingerprint = captureFingerprint(request);
+        request.removeAllParameters();
+        assertEquals(formFingerprint, captureFingerprint(request));
+        request.addParameter("q", "from-body");
+        request.setContentType("application/json");
+        assertNotEquals(formFingerprint, captureFingerprint(request));
+    }
+
+    private String captureFingerprint(MockHttpServletRequest request) throws Exception {
+        clearInvocations(service);
+        request.setContent(request.getContentAsByteArray());
+        if (request.getHeader(IdempotencyFilter.HEADER_IDEMPOTENCY_KEY) == null) {
+            request.addHeader(IdempotencyFilter.HEADER_IDEMPOTENCY_KEY, "fingerprint-key");
+        }
+        when(service.acquire(anyString(), anyString(), anyString(), any()))
+                .thenReturn(IdempotencyAcquisition.proceed(new IdempotencyRecord()));
+        filter.doFilterInternal(request, new MockHttpServletResponse(), filterChain);
+        ArgumentCaptor<String> hash = ArgumentCaptor.forClass(String.class);
+        verify(service).acquire(anyString(), anyString(), hash.capture(), any());
+        return hash.getValue();
+    }
+    @Test
+    void shouldReadCachedBodyInBulkWithoutPerByteDispatchAndPreserveStreamContract() throws Exception {
+        byte[] body = new byte[16384];
+        new java.util.Random(42).nextBytes(body);
+        MockHttpServletRequest request = new MockHttpServletRequest("POST", "/api/v1/orders");
+        request.addHeader(IdempotencyFilter.HEADER_IDEMPOTENCY_KEY, "bulk-body");
+        request.setContent(body);
+        when(service.acquire(anyString(), anyString(), anyString(), any()))
+                .thenReturn(IdempotencyAcquisition.proceed(new IdempotencyRecord()));
+        FilterChain readingChain = (wrapped, response) -> {
+            var stream = spy(wrapped.getInputStream());
+            assertTrue(stream.isReady());
+            assertFalse(stream.isFinished());
+            byte[] actual = new byte[body.length];
+            assertEquals(body.length, stream.read(actual, 0, actual.length));
+            assertArrayEquals(body, actual);
+            verify(stream, never()).read();
+            assertTrue(stream.isFinished());
+            assertEquals(-1, stream.read(actual, 0, 1));
+            assertEquals(0, stream.read(actual, 0, 0));
+            assertThrows(IndexOutOfBoundsException.class, () -> stream.read(actual, -1, 1));
+            assertThrows(NullPointerException.class, () -> stream.read(null, 0, 1));
+            assertArrayEquals(body, wrapped.getInputStream().readAllBytes());
+        };
+        filter.doFilterInternal(request, new MockHttpServletResponse(), readingChain);
+    }
+
+    @Test
+    void shouldPreserveTwoMiBBoundaryAndRejectUnknownLengthOversizeBody() throws Exception {
+        byte[] body = new byte[2 * 1024 * 1024];
+        MockHttpServletRequest request = new MockHttpServletRequest("POST", "/api/v1/orders");
+        request.addHeader(IdempotencyFilter.HEADER_IDEMPOTENCY_KEY, "boundary-body");
+        request.setContent(body);
+        when(service.acquire(anyString(), anyString(), anyString(), any()))
+                .thenReturn(IdempotencyAcquisition.proceed(new IdempotencyRecord()));
+        filter.doFilterInternal(request, new MockHttpServletResponse(), (wrapped, response) ->
+                assertArrayEquals(body, wrapped.getInputStream().readAllBytes()));
+        clearInvocations(service);
+        MockHttpServletRequest unknownLength = new MockHttpServletRequest("POST", "/api/v1/orders") {
+            @Override
+            public int getContentLength() { return -1; }
+        };
+        unknownLength.addHeader(IdempotencyFilter.HEADER_IDEMPOTENCY_KEY, "oversize-body");
+        unknownLength.setContent(new byte[body.length + 1]);
+        MockHttpServletResponse response = new MockHttpServletResponse();
+        filter.doFilterInternal(unknownLength, response, filterChain);
+        assertEquals(413, response.getStatus());
+        verifyNoInteractions(filterChain);
+        verifyNoInteractions(service);
+    }
+
 }

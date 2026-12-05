@@ -1,7 +1,5 @@
 package com.tamada.travel.orchestrator.observability;
 
-import com.tamada.travel.orchestrator.model.OutboxMessage;
-import com.tamada.travel.orchestrator.model.OutboxStatus;
 import com.tamada.travel.orchestrator.repository.OutboxRepository;
 import io.github.resilience4j.circuitbreaker.CircuitBreaker;
 import io.github.resilience4j.circuitbreaker.CircuitBreakerConfig;
@@ -13,13 +11,14 @@ import org.mockito.Mock;
 import org.mockito.junit.jupiter.MockitoExtension;
 import org.springframework.boot.health.contributor.Health;
 import org.springframework.data.domain.Pageable;
-import org.springframework.data.domain.SliceImpl;
+import org.springframework.data.domain.PageRequest;
 
 import java.util.List;
+import java.util.UUID;
+import java.util.Collections;
 
 import static org.junit.jupiter.api.Assertions.*;
 import static org.mockito.ArgumentMatchers.any;
-import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.when;
 
 @ExtendWith(MockitoExtension.class)
@@ -42,8 +41,7 @@ class SagaOrchestratorHealthIndicatorTest {
         registry.circuitBreaker("FLIGHT");
         registry.circuitBreaker("HOTEL");
 
-        when(outboxRepository.findByStatusOrderByCreatedAtAsc(eq(OutboxStatus.PENDING), any(Pageable.class)))
-                .thenReturn(new SliceImpl<>(List.of()));
+        when(outboxRepository.findPendingIds(any(Pageable.class))).thenReturn(List.of());
 
         Health health = healthIndicator.health();
 
@@ -57,8 +55,7 @@ class SagaOrchestratorHealthIndicatorTest {
         CircuitBreaker cb = registry.circuitBreaker("HOTEL");
         cb.transitionToOpenState();
 
-        when(outboxRepository.findByStatusOrderByCreatedAtAsc(eq(OutboxStatus.PENDING), any(Pageable.class)))
-                .thenReturn(new SliceImpl<>(List.of(new OutboxMessage("ORDER", "1", "ORDER_CREATED", "{}"))));
+        when(outboxRepository.findPendingIds(any(Pageable.class))).thenReturn(List.of(UUID.randomUUID()));
 
         Health health = healthIndicator.health();
 
@@ -68,15 +65,47 @@ class SagaOrchestratorHealthIndicatorTest {
 
     @Test
     void shouldReportOutboxBacklogHighWhenPendingMessagesReachThreshold() {
-        List<OutboxMessage> thousandMessages = java.util.Collections.nCopies(
-                1000, new OutboxMessage("COMPOSITE_ORDER", "1", "ORDER_CREATED", "{}")
-        );
-        when(outboxRepository.findByStatusOrderByCreatedAtAsc(eq(OutboxStatus.PENDING), any(Pageable.class)))
-                .thenReturn(new SliceImpl<>(thousandMessages));
+        when(outboxRepository.findPendingIds(any(Pageable.class)))
+                .thenReturn(Collections.nCopies(1000, UUID.randomUUID()));
 
         Health health = healthIndicator.health();
 
         assertEquals("OUTBOX_BACKLOG_HIGH", health.getStatus().getCode());
         assertEquals(1000, health.getDetails().get("outboxPendingBatchCount"));
+    }
+
+    @Test
+    void shouldReportUpBelowBacklogThreshold() {
+        when(outboxRepository.findPendingIds(any(Pageable.class)))
+                .thenReturn(Collections.nCopies(999, UUID.randomUUID()));
+
+        Health health = healthIndicator.health();
+
+        assertEquals("UP", health.getStatus().getCode());
+        assertEquals(999, health.getDetails().get("outboxPendingBatchCount"));
+    }
+
+    @Test
+    void shouldBoundBacklogProbeAndKeepCircuitOpenPriority() {
+        registry.circuitBreaker("HOTEL").transitionToForcedOpenState();
+        when(outboxRepository.findPendingIds(PageRequest.of(0, 1001)))
+                .thenReturn(Collections.nCopies(1001, UUID.randomUUID()));
+
+        Health health = healthIndicator.health();
+
+        assertEquals("CIRCUIT_OPEN", health.getStatus().getCode());
+        assertEquals(1001, health.getDetails().get("outboxPendingBatchCount"));
+    }
+
+    @Test
+    void shouldExposeOutboxFailureWithoutChangingHealthStatus() {
+        when(outboxRepository.findPendingIds(any(Pageable.class)))
+                .thenThrow(new IllegalStateException("database unavailable"));
+
+        Health health = healthIndicator.health();
+
+        assertEquals("UP", health.getStatus().getCode());
+        assertEquals("database unavailable", health.getDetails().get("outboxCheckError"));
+        assertFalse(health.getDetails().containsKey("outboxPendingBatchCount"));
     }
 }

@@ -218,6 +218,29 @@ class OutboxServiceTest {
     }
 
     @Test
+    void shouldPreserveHotelCountWhenRoomPayloadMappingFails() throws Exception {
+        CompositeOrder order = CompositeOrder.create();
+        ReflectionTestUtils.setField(order, "id", UUID.randomUUID());
+        var step = spy(order.addBookingStep(BookingType.HOTEL, UUID.randomUUID(), BigDecimal.ZERO));
+        step.setStayDates("2026-12-10", "2026-12-15");
+        var room = mock(com.tamada.travel.orchestrator.model.HotelRoom.class);
+        when(room.getId()).thenThrow(new IllegalStateException("detached room"));
+        doReturn(List.of(room)).when(step).getRooms();
+        doReturn(3).when(step).getRoomsCount();
+        ReflectionTestUtils.setField(order, "bookingSteps", List.of(step));
+        when(outboxRepository.save(any(OutboxMessage.class))).thenAnswer(invocation -> invocation.getArgument(0));
+
+        OutboxMessage result = outboxService.saveOrderCreatedEvent(order);
+        var payload = jsonMapper.readValue(result.getPayload(), OrderCreatedOutboxPayload.class);
+
+        var hotel = payload.selectedOptions().getFirst();
+        assertEquals(3, hotel.roomsCount());
+        assertNull(hotel.rooms());
+        assertEquals("2026-12-10", hotel.checkIn());
+        assertEquals("2026-12-15", hotel.checkOut());
+    }
+
+    @Test
     void shouldFetchPendingBatchUsingClockAndPageRequest() {
         OutboxMessage msg = createOutboxMessage(UUID.randomUUID(), "order-1", "ORDER_CREATED");
         SliceImpl<OutboxMessage> expectedSlice = new SliceImpl<>(List.of(msg), PageRequest.of(0, 5), true);
@@ -275,6 +298,40 @@ class OutboxServiceTest {
 
         verify(outboxRepository).saveAll(List.of(transientMessage));
         verify(outboxRepository, never()).updateStatusByIds(any(Collection.class), any(), any());
+    }
+
+    @Test
+    void shouldUseFirstNonNullSentTimestampAndSaveTransientSentAfterBatchUpdate() {
+        OutboxMessage first = createOutboxMessage(UUID.randomUUID(), "order-1", "ORDER_CREATED");
+        OutboxMessage second = createOutboxMessage(UUID.randomUUID(), "order-2", "ORDER_CREATED");
+        OutboxMessage third = createOutboxMessage(UUID.randomUUID(), "order-3", "ORDER_CREATED");
+        first.markSent();
+        second.markSent();
+        third.markSent();
+        ReflectionTestUtils.setField(first, "processedAt", null);
+        ReflectionTestUtils.setField(second, "processedAt", FIXED_NOW.minusSeconds(30));
+        ReflectionTestUtils.setField(third, "processedAt", FIXED_NOW);
+        OutboxMessage transientSent = new OutboxMessage("COMPOSITE_ORDER", "order-4", "ORDER_CREATED", "{}");
+        transientSent.markSent();
+
+        outboxService.saveMessageStatuses(List.of(first, transientSent, second, third));
+
+        var ordered = inOrder(outboxRepository);
+        ordered.verify(outboxRepository).updateStatusByIds(
+                List.of(first.getId(), second.getId(), third.getId()), OutboxStatus.SENT, FIXED_NOW.minusSeconds(30));
+        ordered.verify(outboxRepository).saveAll(List.of(transientSent));
+    }
+
+    @Test
+    void shouldUseClockWhenSentMessagesHaveNoProcessedTimestamp() {
+        OutboxMessage sent = createOutboxMessage(UUID.randomUUID(), "order-1", "ORDER_CREATED");
+        sent.markSent();
+        ReflectionTestUtils.setField(sent, "processedAt", null);
+
+        outboxService.saveMessageStatuses(List.of(sent));
+
+        verify(outboxRepository).updateStatusByIds(List.of(sent.getId()), OutboxStatus.SENT, FIXED_NOW);
+        verify(outboxRepository, never()).saveAll(any());
     }
 
     @Test
@@ -336,4 +393,26 @@ class OutboxServiceTest {
         public void rollback(TransactionStatus status) {
         }
     }
+    @Test
+    void shouldGroupKnownCreationDatesAndKeepFirstTimestampAcrossAllGroups() {
+        OutboxMessage first = createOutboxMessage(UUID.randomUUID(), "order-1", "ORDER_CREATED");
+        OutboxMessage second = createOutboxMessage(UUID.randomUUID(), "order-2", "ORDER_CREATED");
+        first.markSent();
+        second.markSent();
+        Instant firstDay = Instant.parse("2026-11-27T00:00:00Z");
+        Instant secondDay = Instant.parse("2026-11-28T00:00:00Z");
+        ReflectionTestUtils.setField(first, "createdAt", firstDay.plusSeconds(600));
+        ReflectionTestUtils.setField(second, "createdAt", secondDay.plusSeconds(600));
+        ReflectionTestUtils.setField(first, "processedAt", FIXED_NOW.minusSeconds(30));
+        ReflectionTestUtils.setField(second, "processedAt", FIXED_NOW);
+
+        outboxService.saveMessageStatuses(List.of(first, second));
+
+        verify(outboxRepository).updateStatusByIdsAndCreatedAtRange(List.of(first.getId()), OutboxStatus.SENT,
+                FIXED_NOW.minusSeconds(30), firstDay, secondDay);
+        verify(outboxRepository).updateStatusByIdsAndCreatedAtRange(List.of(second.getId()), OutboxStatus.SENT,
+                FIXED_NOW.minusSeconds(30), secondDay, secondDay.plusSeconds(86400));
+        verify(outboxRepository, never()).updateStatusByIds(any(), any(), any());
+    }
+
 }

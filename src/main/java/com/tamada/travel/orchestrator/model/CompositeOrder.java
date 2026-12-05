@@ -18,6 +18,7 @@ import java.util.List;
 import java.util.Objects;
 import java.util.Optional;
 import java.util.UUID;
+import java.util.function.Function;
 
 import static org.hibernate.annotations.UuidGenerator.Style.VERSION_7;
 
@@ -105,36 +106,30 @@ public class CompositeOrder {
     }
 
     public void recalculatePricing() {
-        this.basePrice = bookingSteps.stream()
-                .filter(BookingStep::isActiveForPricing)
-                .map(BookingStep::getPrice)
-                .filter(Objects::nonNull)
-                .reduce(BigDecimal.ZERO, BigDecimal::add)
-                .setScale(2, RoundingMode.HALF_UP);
-
-        this.serviceFee = this.basePrice
-                .multiply(SERVICE_FEE_RATE)
-                .setScale(2, RoundingMode.HALF_UP);
-
-        this.totalPrice = this.basePrice
-                .add(this.serviceFee)
-                .setScale(2, RoundingMode.HALF_UP);
+        PricingSummary pricing = calculatePricing(BookingStep::getPrice);
+        this.basePrice = pricing.basePrice();
+        this.serviceFee = pricing.serviceFee();
+        this.totalPrice = pricing.totalPrice();
     }
 
     public PricingSummary calculateProposedPricing() {
-        BigDecimal proposedBase = bookingSteps.stream()
+        return calculatePricing(BookingStep::effectivePriceForProposedTotal);
+    }
+
+    private PricingSummary calculatePricing(Function<BookingStep, BigDecimal> stepPrice) {
+        BigDecimal base = bookingSteps.stream()
                 .filter(BookingStep::isActiveForPricing)
-                .map(BookingStep::effectivePriceForProposedTotal)
+                .map(stepPrice)
                 .filter(Objects::nonNull)
                 .reduce(BigDecimal.ZERO, BigDecimal::add)
                 .setScale(2, RoundingMode.HALF_UP);
-        BigDecimal proposedFee = proposedBase
+        BigDecimal fee = base
                 .multiply(SERVICE_FEE_RATE)
                 .setScale(2, RoundingMode.HALF_UP);
-        BigDecimal proposedTotal = proposedBase
-                .add(proposedFee)
+        BigDecimal total = base
+                .add(fee)
                 .setScale(2, RoundingMode.HALF_UP);
-        return new PricingSummary(proposedBase, proposedFee, proposedTotal);
+        return new PricingSummary(base, fee, total);
     }
 
     public record PricingSummary(BigDecimal basePrice, BigDecimal serviceFee, BigDecimal totalPrice) {

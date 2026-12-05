@@ -175,8 +175,8 @@ class SagaRecoveryIntegrationTest {
         // Шаг 1: FLIGHT уже CONFIRMED (куплен до сбоя)
         // Шаг 2: HOTEL остался в PENDING
         CompositeOrder order = CompositeOrder.create();
-        BookingStep flightStep = order.addBookingStep(BookingType.FLIGHT, UUID.randomUUID());
-        BookingStep hotelStep = order.addBookingStep(BookingType.HOTEL, UUID.randomUUID());
+        BookingStep flightStep = SupplierTestData.prepare(order.addBookingStep(BookingType.FLIGHT, UUID.randomUUID()));
+        BookingStep hotelStep = SupplierTestData.prepare(order.addBookingStep(BookingType.HOTEL, UUID.randomUUID()));
 
         UUID flightBookingId = UUID.randomUUID();
         UUID hotelBookingId = UUID.randomUUID();
@@ -226,8 +226,8 @@ class SagaRecoveryIntegrationTest {
         // FLIGHT - CONFIRMED
         // HOTEL - завис со статусом PROCESSING (externalId = null)
         CompositeOrder order = CompositeOrder.create();
-        BookingStep flightStep = order.addBookingStep(BookingType.FLIGHT, UUID.randomUUID());
-        BookingStep hotelStep = order.addBookingStep(BookingType.HOTEL, UUID.randomUUID());
+        BookingStep flightStep = SupplierTestData.prepare(order.addBookingStep(BookingType.FLIGHT, UUID.randomUUID()));
+        BookingStep hotelStep = SupplierTestData.prepare(order.addBookingStep(BookingType.HOTEL, UUID.randomUUID()));
 
         UUID flightBookingId = UUID.randomUUID();
         UUID hotelBookingId = UUID.randomUUID();
@@ -265,8 +265,8 @@ class SagaRecoveryIntegrationTest {
         // HOTEL - PENDING
         // При авто-подхвате HOTEL завершается ошибкой -> FLIGHT должен быть компенсирован через /cancel
         CompositeOrder order = CompositeOrder.create();
-        BookingStep flightStep = order.addBookingStep(BookingType.FLIGHT, UUID.randomUUID());
-        BookingStep hotelStep = order.addBookingStep(BookingType.HOTEL, UUID.randomUUID());
+        BookingStep flightStep = SupplierTestData.prepare(order.addBookingStep(BookingType.FLIGHT, UUID.randomUUID()));
+        BookingStep hotelStep = SupplierTestData.prepare(order.addBookingStep(BookingType.HOTEL, UUID.randomUUID()));
 
         UUID flightBookingId = UUID.randomUUID();
 
@@ -300,7 +300,7 @@ class SagaRecoveryIntegrationTest {
     void shouldIgnoreOrdersModifiedRecentlyUnderTwoMinutes() {
         // Заказ находится в PROCESSING, но обновлен всего 30 секунд назад (не завис, нормальная работа)
         CompositeOrder activeOrder = CompositeOrder.create();
-        activeOrder.addBookingStep(BookingType.FLIGHT, UUID.randomUUID());
+        SupplierTestData.prepare(activeOrder.addBookingStep(BookingType.FLIGHT, UUID.randomUUID()));
         activeOrder.startProcessing();
         ReflectionTestUtils.setField(activeOrder, "updatedAt", now.minus(Duration.ofSeconds(30)));
         saveOrder(activeOrder);
@@ -363,8 +363,8 @@ class SagaRecoveryIntegrationTest {
 
     private CompositeOrder createStuckOrderWithFlightConfirmed() {
         CompositeOrder order = CompositeOrder.create();
-        order.addBookingStep(BookingType.FLIGHT, UUID.randomUUID());
-        order.addBookingStep(BookingType.HOTEL, UUID.randomUUID());
+        SupplierTestData.prepare(order.addBookingStep(BookingType.FLIGHT, UUID.randomUUID()));
+        SupplierTestData.prepare(order.addBookingStep(BookingType.HOTEL, UUID.randomUUID()));
 
         order.startProcessing();
         BookingStep flight = order.startNextBookingStep().orElseThrow();
@@ -469,12 +469,21 @@ class SagaRecoveryIntegrationTest {
                         saveOrder(entity);
                         return entity;
                     }
-                    if (methodName.equals("findByStatusAndUpdatedAtBeforeOrderByUpdatedAtAsc")) {
+                    if (methodName.equals("findByStatusAndUpdatedAtBeforeOrderByUpdatedAtAsc")
+                            || methodName.equals("findStuckOrdersAfter")) {
                         OrderStatus status = (OrderStatus) arguments[0];
                         Instant cutoff = (Instant) arguments[1];
+                        boolean afterCursor = methodName.equals("findStuckOrdersAfter");
+                        var pageable = (org.springframework.data.domain.Pageable) arguments[afterCursor ? 4 : 2];
+                        Comparator<CompositeOrder> ordering = Comparator.comparing(CompositeOrder::getUpdatedAt)
+                                .thenComparing(o -> o.getId().toString());
                         return ordersDatabase.values().stream()
                                 .filter(o -> o.getStatus() == status && o.getUpdatedAt().isBefore(cutoff))
-                                .sorted(Comparator.comparing(CompositeOrder::getUpdatedAt))
+                                .filter(o -> !afterCursor || o.getUpdatedAt().isAfter((Instant) arguments[2])
+                                        || (o.getUpdatedAt().equals(arguments[2])
+                                            && o.getId().toString().compareTo(arguments[3].toString()) > 0))
+                                .sorted(ordering)
+                                .limit(pageable.getPageSize())
                                 .toList();
                     }
                     throw new UnsupportedOperationException("Unsupported method on repository: " + methodName);

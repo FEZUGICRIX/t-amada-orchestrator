@@ -11,6 +11,7 @@ import org.springframework.web.filter.OncePerRequestFilter;
 
 import java.io.IOException;
 import java.util.UUID;
+import java.util.regex.Pattern;
 
 /**
  * HTTP фильтр для извлечения или генерации Correlation ID и установки базовых заголовков безопасности.
@@ -21,6 +22,7 @@ import java.util.UUID;
 public class CorrelationIdFilter extends OncePerRequestFilter {
 
     private static final int MAX_CORRELATION_ID_LENGTH = 128;
+    private static final Pattern CONTROL_CHARACTERS = Pattern.compile("[\\r\\n\\p{Cntrl}]");
 
     @Override
     protected void doFilterInternal(
@@ -53,7 +55,7 @@ public class CorrelationIdFilter extends OncePerRequestFilter {
         if (value == null || value.isBlank()) {
             return null;
         }
-        String sanitized = value.replaceAll("[\\r\\n\\p{Cntrl}]", "").trim();
+        String sanitized = CONTROL_CHARACTERS.matcher(value).replaceAll("").trim();
         if (sanitized.isEmpty()) {
             return null;
         }

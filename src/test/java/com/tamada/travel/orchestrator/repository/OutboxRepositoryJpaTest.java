@@ -98,4 +98,77 @@ class OutboxRepositoryJpaTest {
         assertEquals(OutboxStatus.PENDING, reloaded3.getStatus());
         assertNull(reloaded3.getProcessedAt());
     }
+    @Test
+    void shouldBlockReadySuccessorBehindDelayedPendingPredecessorAcrossRuns() {
+        OutboxMessage first = new OutboxMessage("COMPOSITE_ORDER", "fifo-order", "FIRST", "{}");
+        OutboxMessage second = new OutboxMessage("COMPOSITE_ORDER", "fifo-order", "SECOND", "{}");
+        OutboxMessage independent = new OutboxMessage("COMPOSITE_ORDER", "other-order", "OTHER", "{}");
+        first.scheduleRetry(Instant.now().plusSeconds(600), "retry");
+        outboxRepository.saveAndFlush(first);
+        outboxRepository.saveAllAndFlush(List.of(second, independent));
+        entityManager.clear();
+
+        var ready = outboxRepository.findReadyPendingMessages(Instant.now(), PageRequest.of(0, 10));
+        assertEquals(List.of(independent.getId()), ready.getContent().stream().map(OutboxMessage::getId).toList());
+
+        first = outboxRepository.findById(first.getId()).orElseThrow();
+        first.markFailed("terminal failure releases successors");
+        entityManager.flush();
+        entityManager.clear();
+        ready = outboxRepository.findReadyPendingMessages(Instant.now(), PageRequest.of(0, 10));
+        assertTrue(ready.getContent().stream().anyMatch(m -> m.getId().equals(second.getId())));
+    }
+
+    @Test
+    void shouldUseUuidAsStableTieBreakerForSameAggregateAndTimestamp() {
+        OutboxMessage first = new OutboxMessage("COMPOSITE_ORDER", "tied-order", "FIRST", "{}");
+        OutboxMessage second = new OutboxMessage("COMPOSITE_ORDER", "tied-order", "SECOND", "{}");
+        outboxRepository.saveAllAndFlush(List.of(first, second));
+        Instant tiedAt = Instant.parse("2026-11-28T12:00:00Z");
+        entityManager.createQuery("update OutboxMessage m set m.createdAt = :createdAt where m.aggregateId = :aggregateId")
+                .setParameter("createdAt", tiedAt).setParameter("aggregateId", "tied-order").executeUpdate();
+        entityManager.clear();
+
+        var ready = outboxRepository.findReadyPendingMessages(Instant.now(), PageRequest.of(0, 10));
+        var expected = java.util.stream.Stream.of(first.getId(), second.getId())
+                .min(java.util.Comparator.comparing(java.util.UUID::toString)).orElseThrow();
+        assertEquals(List.of(expected), ready.getContent().stream().map(OutboxMessage::getId).toList());
+    }
+
+    @Test
+    void shouldRespectCreatedAtRangeDuringBulkStatusUpdate() {
+        OutboxMessage message = new OutboxMessage("COMPOSITE_ORDER", "ranged-order", "FIRST", "{}");
+        outboxRepository.saveAndFlush(message);
+        Instant from = message.getCreatedAt().truncatedTo(java.time.temporal.ChronoUnit.DAYS);
+        Instant until = from.plusSeconds(86400);
+        entityManager.clear();
+
+        assertEquals(0, outboxRepository.updateStatusByIdsAndCreatedAtRange(List.of(message.getId()),
+                OutboxStatus.SENT, Instant.now(), until, until.plusSeconds(86400)));
+        assertEquals(1, outboxRepository.updateStatusByIdsAndCreatedAtRange(List.of(message.getId()),
+                OutboxStatus.SENT, Instant.now(), from, until));
+        entityManager.clear();
+        assertEquals(OutboxStatus.SENT, outboxRepository.findById(message.getId()).orElseThrow().getStatus());
+    }
+
+    @Test
+    void shouldLoadOnlyBoundedPendingIdsWithoutHydratingMessages() {
+        outboxRepository.saveAllAndFlush(List.of(
+                new OutboxMessage("COMPOSITE_ORDER", "scalar-1", "FIRST", "{}"),
+                new OutboxMessage("COMPOSITE_ORDER", "scalar-2", "SECOND", "{}"),
+                new OutboxMessage("COMPOSITE_ORDER", "scalar-3", "THIRD", "{}")));
+        entityManager.clear();
+        Statistics statistics = entityManagerFactory.unwrap(SessionFactory.class).getStatistics();
+        boolean previous = statistics.isStatisticsEnabled();
+        statistics.setStatisticsEnabled(true);
+        statistics.clear();
+        try {
+            assertEquals(2, outboxRepository.findPendingIds(PageRequest.of(0, 2)).size());
+            assertEquals(1, statistics.getPrepareStatementCount());
+            assertEquals(0, statistics.getEntityLoadCount());
+        } finally {
+            statistics.setStatisticsEnabled(previous);
+        }
+    }
+
 }

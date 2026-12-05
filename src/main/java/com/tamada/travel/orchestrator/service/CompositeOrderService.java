@@ -2,7 +2,6 @@ package com.tamada.travel.orchestrator.service;
 
 import com.tamada.travel.orchestrator.dto.CreateBookingStepRequest;
 import com.tamada.travel.orchestrator.dto.CreateOrderRequest;
-import com.tamada.travel.orchestrator.dto.HotelRoomRequest;
 import com.tamada.travel.orchestrator.dto.OrderOperationHistoryResponse;
 import com.tamada.travel.orchestrator.dto.OrderResponse;
 import com.tamada.travel.orchestrator.dto.ReplaceHotelRequest;
@@ -42,6 +41,10 @@ import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.Executor;
 import java.util.function.Supplier;
 
+import static com.tamada.travel.orchestrator.service.OrderRequestAssembler.resolveStepPrice;
+
+import static com.tamada.travel.orchestrator.service.support.OrderAssociations.initializeAssociations;
+
 /**
  * Сервис управления составными заказами путешествий.
  * Отвечает за жизненный цикл API-операций: создание, чтение (включая пагинацию),
@@ -57,6 +60,7 @@ public class CompositeOrderService {
     private final BookingOrchestrationService orchestrationService;
     private final OutboxService outboxService;
     private final OrderValidator validator;
+    private final OrderRequestAssembler requestAssembler;
     private final OrderMapper orderMapper;
     private final OrderOperationHistoryRepository historyRepository;
     private final OrderSseService sseService;
@@ -110,6 +114,7 @@ public class CompositeOrderService {
         this.orchestrationService = orchestrationService;
         this.outboxService = outboxService;
         this.validator = validator;
+        this.requestAssembler = new OrderRequestAssembler(validator);
         this.orderMapper = orderMapper;
         this.historyRepository = historyRepository;
         this.sseService = sseService;
@@ -121,73 +126,7 @@ public class CompositeOrderService {
 
     @Transactional
     public OrderResponse createOrder(CreateOrderRequest request) {
-        validator.validateBookings(request.bookings());
-        validator.validatePassengers(request.passengers());
-
-        CompositeOrder order = CompositeOrder.create();
-
-        for (var booking : request.bookings()) {
-            BigDecimal price;
-            OrderValidator.InsurancePricingResult insuranceResult = null;
-            if (booking.type() == BookingType.INSURANCE) {
-                insuranceResult = validator.validateAndResolveInsurance(
-                        booking,
-                        request.bookings(),
-                        request.passengers()
-                );
-                price = insuranceResult.expectedPrice();
-            } else {
-                price = resolveStepPrice(booking);
-            }
-
-            var step = order.addBookingStep(booking.type(), booking.resourceId(), price);
-            if (booking.type() == BookingType.FLIGHT) {
-                step.setFlightDates(booking.departureDate(), booking.arrivalDate());
-                step.setFlightDirection(booking.flightDirection());
-            } else if (booking.type() == BookingType.INSURANCE && insuranceResult != null) {
-                step.setInsuranceDetails(insuranceResult.plan(), insuranceResult.durationDays());
-            } else if (booking.type() == BookingType.HOTEL) {
-                step.setStayDates(booking.checkIn(), booking.checkOut());
-                if (booking.rooms() != null && !booking.rooms().isEmpty()) {
-                    for (var roomReq : booking.rooms()) {
-                        step.addRoom(
-                                roomReq.roomId(),
-                                roomReq.variantId(),
-                                roomReq.effectiveCategory(),
-                                roomReq.effectiveTariff(),
-                                roomReq.mealType(),
-                                roomReq.price(),
-                                roomReq.effectiveQuantity(),
-                                roomReq.cancellationPolicy(),
-                                roomReq.stayConditions()
-                        );
-                    }
-                    step.recalculatePriceFromRooms();
-                }
-            }
-        }
-        order.recalculatePricing();
-
-        if (request.passengers() != null) {
-            for (var p : request.passengers()) {
-                order.addPassenger(
-                        p.type(),
-                        p.firstName(),
-                        p.lastName(),
-                        p.birthDate(),
-                        p.citizenship(),
-                        p.documentType(),
-                        p.documentNumber()
-                );
-            }
-        }
-
-        if (request.customerContact() != null) {
-            order.setCustomerContact(
-                    request.customerContact().phone(),
-                    request.customerContact().email()
-            );
-        }
+        CompositeOrder order = requestAssembler.assemble(request);
 
         order.recordOperation(
                 null,
@@ -232,15 +171,17 @@ public class CompositeOrderService {
 
     @Transactional(readOnly = true)
     public List<OrderOperationHistoryResponse> getOrderHistory(UUID id) {
-        CompositeOrder order = repository.findById(id)
-                .orElseThrow(() -> new OrderNotFoundException(id));
-
         if (historyRepository != null) {
+            if (!repository.existsById(id)) {
+                throw new OrderNotFoundException(id);
+            }
             return historyRepository.findByCompositeOrderIdOrderByCreatedAtAsc(id).stream()
                     .map(orderMapper::toOperationHistoryResponse)
                     .toList();
         }
 
+        CompositeOrder order = repository.findById(id)
+                .orElseThrow(() -> new OrderNotFoundException(id));
         return order.getOperationHistory().stream()
                 .map(orderMapper::toOperationHistoryResponse)
                 .toList();
@@ -370,10 +311,10 @@ public class CompositeOrderService {
             throw new InvalidBookingDataException("Step request must not be null");
         }
 
-        validator.validateBookingStep(request);
-
         return withLock(orderId, () -> {
-            StepModificationTarget target = inTransaction(() -> resolveModificationTarget(orderId, stepId, type, request));
+            CreateBookingStepRequest effective = inTransaction(() -> resolveHotelReplacement(orderId, stepId, request));
+            validator.validateBookingStep(effective);
+            StepModificationTarget target = inTransaction(() -> resolveModificationTarget(orderId, stepId, type, effective));
 
             if (target.needsCompensation() && compensator != null) {
                 String compReason = target.isHotel() ? "Замена отеля на альтернативный" : "Модификация шага бронирования";
@@ -384,8 +325,27 @@ public class CompositeOrderService {
                 compensator.compensateSingleStep(orderId, target.stepId(), compReason, compUserMsg);
             }
 
-            return inTransaction(() -> applyStepModification(orderId, target.stepId(), target.isHotel(), request));
+            return inTransaction(() -> applyStepModification(orderId, target.stepId(), target.isHotel(), effective));
         });
+    }
+
+    private CreateBookingStepRequest resolveHotelReplacement(UUID orderId, UUID stepId, CreateBookingStepRequest request) {
+        if (request.type() != BookingType.HOTEL) return request;
+        CompositeOrder order = repository.findById(orderId).orElseThrow(() -> new OrderNotFoundException(orderId));
+        BookingStep step = order.getBookingSteps().stream()
+                .filter(s -> stepId != null ? stepId.equals(s.getId()) : s.getType() == BookingType.HOTEL)
+                .findFirst().orElseThrow(() -> new InvalidBookingDataException("Hotel step not found"));
+        var rooms = request.rooms();
+        if (rooms == null) {
+            rooms = step.getRooms().stream().map(r -> new com.tamada.travel.orchestrator.dto.HotelRoomRequest(
+                    r.getRoomId(), r.getVariantId(), r.getCategory(), r.getTariff(), r.getMealType(),
+                    r.getPrice(), r.getQuantity(), r.getCancellationPolicy(), r.getStayConditions())).toList();
+        }
+        return new CreateBookingStepRequest(request.type(), request.resourceId(), request.price(),
+                request.roomsCount() != null ? request.roomsCount() : rooms.stream().mapToInt(r -> r.effectiveQuantity()).sum(),
+                request.checkIn() != null ? request.checkIn() : step.getCheckIn(),
+                request.checkOut() != null ? request.checkOut() : step.getCheckOut(), rooms,
+                request.departureDate(), request.arrivalDate(), request.insurancePlan(), request.durationDays(), request.flightDirection());
     }
 
     private StepModificationTarget resolveModificationTarget(
@@ -510,30 +470,7 @@ public class CompositeOrderService {
             throw new InvalidBookingDataException("Step type must be HOTEL for hotel replacement");
         }
 
-        validator.validateHotelReplacement(
-                request.resourceId(),
-                request.price(),
-                request.roomsCount(),
-                request.checkIn(),
-                request.checkOut(),
-                request.rooms()
-        );
-
         return modifyStep(orderId, null, BookingType.HOTEL, request.toCreateBookingStepRequest());
-    }
-
-    private BigDecimal resolveStepPrice(CreateBookingStepRequest booking) {
-        BigDecimal price = booking.price() != null ? booking.price() : BigDecimal.ZERO;
-        if (booking.type() == BookingType.HOTEL && booking.rooms() != null && !booking.rooms().isEmpty()) {
-            BigDecimal roomsTotal = booking.rooms().stream()
-                    .filter(room -> room.price() != null)
-                    .map(room -> room.price().multiply(BigDecimal.valueOf(room.effectiveQuantity())))
-                    .reduce(BigDecimal.ZERO, BigDecimal::add);
-            if (price.compareTo(BigDecimal.ZERO) == 0) {
-                return roomsTotal;
-            }
-        }
-        return price;
     }
 
     public OrderResponse replaceStep(UUID orderId, UUID stepId, CreateBookingStepRequest request) {
@@ -710,22 +647,6 @@ public class CompositeOrderService {
             });
         } else {
             action.run();
-        }
-    }
-
-    private void initializeAssociations(CompositeOrder order) {
-        if (order.getBookingSteps() != null) {
-            for (BookingStep step : order.getBookingSteps()) {
-                if (step.getRooms() != null) {
-                    step.getRooms().size();
-                }
-            }
-        }
-        if (order.getPassengers() != null) {
-            order.getPassengers().size();
-        }
-        if (order.getOperationHistory() != null) {
-            order.getOperationHistory().size();
         }
     }
 

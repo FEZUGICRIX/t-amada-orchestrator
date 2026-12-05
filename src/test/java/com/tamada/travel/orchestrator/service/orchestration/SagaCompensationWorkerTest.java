@@ -55,13 +55,13 @@ class SagaCompensationWorkerTest {
 
         Instant expectedCutoff = fixedNow.minus(Duration.ofMinutes(2));
 
-        when(repository.findByStatusAndUpdatedAtBeforeOrderByUpdatedAtAsc(eq(OrderStatus.CANCELLING), eq(expectedCutoff)))
+        when(repository.findByStatusAndUpdatedAtBeforeOrderByUpdatedAtAsc(eq(OrderStatus.CANCELLING), eq(expectedCutoff), any(org.springframework.data.domain.Pageable.class)))
                 .thenReturn(List.of(stuckOrder));
 
         int compensatedCount = worker.compensateStuckOrders();
 
         assertEquals(1, compensatedCount);
-        verify(repository).findByStatusAndUpdatedAtBeforeOrderByUpdatedAtAsc(OrderStatus.CANCELLING, expectedCutoff);
+        verify(repository).findByStatusAndUpdatedAtBeforeOrderByUpdatedAtAsc(eq(OrderStatus.CANCELLING), eq(expectedCutoff), any(org.springframework.data.domain.Pageable.class));
         verify(orderService).compensateOrder(orderId);
     }
 
@@ -69,7 +69,7 @@ class SagaCompensationWorkerTest {
     void shouldReturnZeroWhenNoStuckCancellingOrders() {
         Instant expectedCutoff = fixedNow.minus(Duration.ofMinutes(2));
 
-        when(repository.findByStatusAndUpdatedAtBeforeOrderByUpdatedAtAsc(eq(OrderStatus.CANCELLING), eq(expectedCutoff)))
+        when(repository.findByStatusAndUpdatedAtBeforeOrderByUpdatedAtAsc(eq(OrderStatus.CANCELLING), eq(expectedCutoff), any(org.springframework.data.domain.Pageable.class)))
                 .thenReturn(List.of());
 
         int compensatedCount = worker.compensateStuckOrders();
@@ -88,7 +88,7 @@ class SagaCompensationWorkerTest {
         UUID id2 = UUID.randomUUID();
         ReflectionTestUtils.setField(order2, "id", id2);
 
-        when(repository.findByStatusAndUpdatedAtBeforeOrderByUpdatedAtAsc(eq(OrderStatus.CANCELLING), any(Instant.class)))
+        when(repository.findByStatusAndUpdatedAtBeforeOrderByUpdatedAtAsc(eq(OrderStatus.CANCELLING), any(Instant.class), any(org.springframework.data.domain.Pageable.class)))
                 .thenReturn(List.of(order1, order2));
 
         doThrow(new RuntimeException("External cancel failed")).when(orderService).compensateOrder(id1);

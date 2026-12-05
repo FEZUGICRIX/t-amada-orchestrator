@@ -42,8 +42,7 @@ public class IdempotencyService {
             IdempotencyRecord existing = existingOpt.get();
 
             if (existing.getStatus() == IdempotencyStatus.COMPLETED) {
-                if (Objects.equals(existing.getRequestPath(), requestPath)
-                        && Objects.equals(existing.getRequestHash(), payloadHash)) {
+                if (matchesRequest(existing, requestPath, payloadHash)) {
                     log.info("Idempotency replay detected for key={} path={}", key, requestPath);
                     return IdempotencyAcquisition.replay(existing);
                 } else {
@@ -89,14 +88,25 @@ public class IdempotencyService {
         } catch (DataIntegrityViolationException ex) {
             log.warn("Concurrent idempotency insert race for key={}, falling back to in-progress conflict or replay", key);
             return repository.findByKey(key)
-                    .map(rec -> rec.getStatus() == IdempotencyStatus.COMPLETED
-                            ? (Objects.equals(rec.getRequestPath(), requestPath)
-                                    && Objects.equals(rec.getRequestHash(), payloadHash)
-                                    ? IdempotencyAcquisition.replay(rec)
-                                    : IdempotencyAcquisition.payloadMismatch(rec))
-                            : IdempotencyAcquisition.conflict(rec))
+                    .map(rec -> classifyConcurrentInsert(rec, requestPath, payloadHash))
                     .orElseGet(() -> IdempotencyAcquisition.conflict(null));
         }
+    }
+
+    private boolean matchesRequest(IdempotencyRecord record, String requestPath, String payloadHash) {
+        return Objects.equals(record.getRequestPath(), requestPath)
+                && Objects.equals(record.getRequestHash(), payloadHash);
+    }
+
+    private IdempotencyAcquisition classifyConcurrentInsert(
+            IdempotencyRecord record, String requestPath, String payloadHash
+    ) {
+        if (record.getStatus() != IdempotencyStatus.COMPLETED) {
+            return IdempotencyAcquisition.conflict(record);
+        }
+        return matchesRequest(record, requestPath, payloadHash)
+                ? IdempotencyAcquisition.replay(record)
+                : IdempotencyAcquisition.payloadMismatch(record);
     }
 
     @Transactional

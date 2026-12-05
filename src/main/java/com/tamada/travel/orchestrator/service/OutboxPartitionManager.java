@@ -6,11 +6,14 @@ import org.springframework.boot.context.event.ApplicationReadyEvent;
 import org.springframework.boot.context.properties.EnableConfigurationProperties;
 import org.springframework.context.event.EventListener;
 import org.springframework.jdbc.core.JdbcTemplate;
+import org.springframework.jdbc.datasource.ConnectionHolder;
+import org.springframework.transaction.support.TransactionSynchronizationManager;
 import org.springframework.scheduling.annotation.Scheduled;
 import org.springframework.stereotype.Service;
 
 import javax.sql.DataSource;
 import java.sql.Connection;
+import java.sql.SQLException;
 import java.time.Clock;
 import java.time.LocalDate;
 import java.time.ZoneOffset;
@@ -19,18 +22,7 @@ import java.util.List;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
-/**
- * Управляет жизненным циклом ежедневных RANGE-партиций таблицы {@code outbox_messages} в PostgreSQL:
- * <ul>
- *     <li>Заранее создаёт партиции на {@code precreateDays} дней вперёд (UTC);</li>
- *     <li>Отсоединяет и удаляет/архивирует устаревшие партиции старше {@code retentionDays} дней
- *     через {@code DETACH PARTITION ... CONCURRENTLY} без блокировок и раздувания таблицы (table bloat),
- *     предварительно убедившись, что в партиции не осталось неотправленных сообщений.</li>
- * </ul>
- * <p>
- * Важно: методы не должны быть помечены {@code @Transactional}, так как PostgreSQL запрещает
- * выполнение {@code ALTER TABLE ... DETACH PARTITION ... CONCURRENTLY} внутри транзакционного блока.
- */
+/** Maintains daily outbox partitions using bounded DDL transactions on one advisory-locked session. */
 @Service
 @EnableConfigurationProperties(OutboxPartitionProperties.class)
 @Slf4j
@@ -76,25 +68,80 @@ public class OutboxPartitionManager {
             return;
         }
 
+        DataSource dataSource = jdbcTemplate.getDataSource();
+        if (dataSource == null) return;
+        if (TransactionSynchronizationManager.hasResource(dataSource)
+                || TransactionSynchronizationManager.isActualTransactionActive()) {
+            throw new IllegalStateException("Partition maintenance requires an independent database session");
+        }
+        try (Connection connection = dataSource.getConnection()) {
+            if (!connection.getAutoCommit()) {
+                throw new IllegalStateException("Partition maintenance requires auto-commit on entry");
+            }
+            TransactionSynchronizationManager.bindResource(dataSource, new ConnectionHolder(connection));
+            try {
+                maintainOnSession(connection);
+            } finally {
+                TransactionSynchronizationManager.unbindResource(dataSource);
+            }
+        } catch (SQLException ex) {
+            throw new IllegalStateException("Failed to manage partition maintenance session", ex);
+        }
+    }
+
+    private void maintainOnSession(Connection connection) throws SQLException {
         Boolean lockAcquired = jdbcTemplate.queryForObject(
-                "SELECT pg_try_advisory_lock(?)",
-                Boolean.class,
-                ADVISORY_LOCK_KEY
-        );
+                "SELECT pg_try_advisory_lock(?)", Boolean.class, ADVISORY_LOCK_KEY);
         if (!Boolean.TRUE.equals(lockAcquired)) {
             log.debug("Another instance holds outbox partition maintenance advisory lock, skipping");
             return;
         }
-
         try {
             ensureFuturePartitions();
             cleanupExpiredPartitions();
         } finally {
             try {
-                jdbcTemplate.queryForObject("SELECT pg_advisory_unlock(?)", Boolean.class, ADVISORY_LOCK_KEY);
+                Boolean unlocked = jdbcTemplate.queryForObject(
+                        "SELECT pg_advisory_unlock(?)", Boolean.class, ADVISORY_LOCK_KEY);
+                if (!Boolean.TRUE.equals(unlocked)) {
+                    throw new IllegalStateException("Session did not release partition advisory lock");
+                }
             } catch (Exception ex) {
-                log.warn("Failed to release outbox partition advisory lock: {}", ex.getMessage());
+                // Do not return a pooled session carrying an advisory lock.
+                connection.abort(Runnable::run);
+                throw new IllegalStateException("Failed to release outbox partition advisory lock", ex);
             }
+        }
+    }
+
+    private void inBoundedTransaction(Runnable action) {
+        DataSource dataSource = jdbcTemplate.getDataSource();
+        ConnectionHolder holder = (ConnectionHolder) TransactionSynchronizationManager.getResource(dataSource);
+        if (holder == null) {
+            throw new IllegalStateException("Partition DDL requires the maintenance session");
+        }
+        Connection connection = holder.getConnection();
+        try {
+            connection.setAutoCommit(false);
+            try {
+                jdbcTemplate.execute("SET LOCAL lock_timeout = '1s'");
+                jdbcTemplate.execute("SET LOCAL statement_timeout = '5s'");
+                action.run();
+                connection.commit();
+            } catch (Exception ex) {
+                try {
+                    connection.rollback();
+                } catch (SQLException rollbackFailure) {
+                    ex.addSuppressed(rollbackFailure);
+                    connection.abort(Runnable::run);
+                    throw new IllegalStateException("Partition DDL rollback failed", ex);
+                }
+                throw ex;
+            } finally {
+                connection.setAutoCommit(true);
+            }
+        } catch (SQLException ex) {
+            throw new IllegalStateException("Failed to manage partition DDL transaction", ex);
         }
     }
 
@@ -111,7 +158,7 @@ public class OutboxPartitionManager {
                     partitionName, PARENT_TABLE, fromBound, toBound
             );
             try {
-                jdbcTemplate.execute(sql);
+                inBoundedTransaction(() -> jdbcTemplate.execute(sql));
                 log.debug("Ensured outbox partition {} [{}, {})", partitionName, fromBound, toBound);
             } catch (Exception ex) {
                 log.warn("Could not create outbox partition {}: {}", partitionName, ex.getMessage());
@@ -152,7 +199,16 @@ public class OutboxPartitionManager {
                 continue;
             }
 
-            detachAndDisposePartition(partitionName);
+            try {
+                inBoundedTransaction(() -> {
+                    jdbcTemplate.execute("LOCK TABLE " + PARENT_TABLE + " IN ACCESS EXCLUSIVE MODE");
+                    if (!hasNonSentMessages(partitionName)) {
+                        detachAndDisposePartition(partitionName);
+                    }
+                });
+            } catch (org.springframework.dao.DataAccessException ex) {
+                log.warn("Could not clean up outbox partition {}; retrying next schedule: {}", partitionName, ex.getMessage());
+            }
         }
     }
 
@@ -168,8 +224,7 @@ public class OutboxPartitionManager {
     private void detachAndDisposePartition(String partitionName) {
         String safePartition = requireValidIdentifier(partitionName);
 
-        // DETACH PARTITION ... CONCURRENTLY не блокирует чтение/запись в родительскую таблицу outbox_messages
-        jdbcTemplate.execute("ALTER TABLE " + PARENT_TABLE + " DETACH PARTITION " + safePartition + " CONCURRENTLY");
+        jdbcTemplate.execute("ALTER TABLE " + PARENT_TABLE + " DETACH PARTITION " + safePartition);
 
         if (properties.cleanupStrategy() == OutboxPartitionProperties.CleanupStrategy.ARCHIVE) {
             String safeSchema = requireValidIdentifier(properties.archiveSchema());

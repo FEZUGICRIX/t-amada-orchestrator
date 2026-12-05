@@ -33,7 +33,8 @@ public class OutboxKafkaConfiguration {
     @Bean
     @ConditionalOnMissingBean
     public ProducerFactory<String, String> producerFactory(
-            @Value("${spring.kafka.bootstrap-servers:localhost:9092}") String bootstrapServers
+            @Value("${spring.kafka.bootstrap-servers:localhost:9092}") String bootstrapServers,
+            OutboxKafkaProperties properties
     ) {
         Map<String, Object> configProps = new HashMap<>();
         configProps.put(ProducerConfig.BOOTSTRAP_SERVERS_CONFIG, bootstrapServers);
@@ -43,6 +44,8 @@ public class OutboxKafkaConfiguration {
         configProps.put(ProducerConfig.ENABLE_IDEMPOTENCE_CONFIG, true);
         configProps.put(ProducerConfig.RETRIES_CONFIG, Integer.MAX_VALUE);
         configProps.put(ProducerConfig.MAX_IN_FLIGHT_REQUESTS_PER_CONNECTION, 5);
+        // Bound synchronous metadata/buffer waits as well as future.get in the publisher.
+        configProps.put(ProducerConfig.MAX_BLOCK_MS_CONFIG, Math.max(1L, properties.sendTimeout().toMillis()));
         return new DefaultKafkaProducerFactory<>(configProps);
     }
 

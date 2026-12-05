@@ -17,7 +17,6 @@ import org.springframework.web.client.RestClientResponseException;
 
 import java.net.URI;
 import java.time.Instant;
-import java.util.Objects;
 
 public class RestBookingClient implements BookingClient {
 
@@ -73,19 +72,7 @@ public class RestBookingClient implements BookingClient {
                         request != null ? request.resourceId() : null,
                         0
                 );
-        try {
-            var requestSpec = restClient.post()
-                    .uri(bookingPath)
-                    .contentType(MediaType.APPLICATION_JSON);
-            applyCommonHeaders(requestSpec, resolvedKey);
-            return requestSpec.body(request)
-                    .retrieve()
-                    .body(BookingResponse.class);
-        } catch (RestClientResponseException exception) {
-            throw mapException(exception, bookingPath);
-        } catch (ResourceAccessException exception) {
-            throw mapResourceAccessException(exception, bookingPath);
-        }
+        return post(bookingPath, com.tamada.travel.orchestrator.client.dto.SupplierBookingRequests.from(type, request), resolvedKey, BookingResponse.class);
     }
 
     @Override
@@ -100,18 +87,22 @@ public class RestBookingClient implements BookingClient {
                 : OutgoingIdempotencyKeys.forCancellation(
                         request != null ? request.bookingId() : null
                 );
+        return post(cancellationPath, request, resolvedKey, CancelBookingResponse.class);
+    }
+
+    private <T> T post(String path, Object request, String idempotencyKey, Class<T> responseType) {
         try {
             var requestSpec = restClient.post()
-                    .uri(cancellationPath)
+                    .uri(path)
                     .contentType(MediaType.APPLICATION_JSON);
-            applyCommonHeaders(requestSpec, resolvedKey);
+            applyCommonHeaders(requestSpec, idempotencyKey);
             return requestSpec.body(request)
                     .retrieve()
-                    .body(CancelBookingResponse.class);
+                    .body(responseType);
         } catch (RestClientResponseException exception) {
-            throw mapException(exception, cancellationPath);
+            throw mapException(exception, path);
         } catch (ResourceAccessException exception) {
-            throw mapResourceAccessException(exception, cancellationPath);
+            throw mapResourceAccessException(exception, path);
         }
     }
 

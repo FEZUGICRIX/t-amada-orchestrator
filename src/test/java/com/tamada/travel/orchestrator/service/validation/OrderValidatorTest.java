@@ -9,6 +9,9 @@ import com.tamada.travel.orchestrator.model.FlightDirection;
 import com.tamada.travel.orchestrator.model.PassengerType;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.Arguments;
+import org.junit.jupiter.params.provider.MethodSource;
 
 import java.math.BigDecimal;
 import java.time.LocalDate;
@@ -16,8 +19,10 @@ import java.util.Arrays;
 import java.util.Collections;
 import java.util.List;
 import java.util.UUID;
+import java.util.stream.Stream;
 
 import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
+import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
@@ -38,6 +43,48 @@ class OrderValidatorTest {
         );
 
         assertDoesNotThrow(() -> validator.validateBookings(bookings));
+    }
+
+    @Test
+    void shouldAcceptHotelReplacementWithMultipleRooms() {
+        assertDoesNotThrow(() -> validator.validateHotelReplacement(
+                UUID.randomUUID(), new BigDecimal("300.00"), 2,
+                "2026-12-10", "2026-12-15", List.of(
+                        new HotelRoomRequest("Standard", "Basic", new BigDecimal("100.00")),
+                        new HotelRoomRequest("Suite", "Basic", new BigDecimal("200.00")))));
+    }
+
+    @ParameterizedTest
+    @MethodSource("invalidHotelReplacements")
+    void shouldPreserveHotelReplacementValidationErrors(
+            UUID resourceId, BigDecimal price, Integer roomsCount,
+            String checkIn, String checkOut, List<HotelRoomRequest> rooms, String message
+    ) {
+        var error = assertThrows(InvalidBookingDataException.class,
+                () -> validator.validateHotelReplacement(resourceId, price, roomsCount, checkIn, checkOut, rooms));
+
+        assertEquals(message, error.getMessage());
+    }
+
+    private static Stream<Arguments> invalidHotelReplacements() {
+        UUID resourceId = UUID.randomUUID();
+        var rooms = List.of(new HotelRoomRequest("Standard", "Basic", new BigDecimal("100.00")));
+        return Stream.of(
+                Arguments.of(null, BigDecimal.ONE.negate(), 2, null, null, null,
+                        "Resource id must not be null"),
+                Arguments.of(resourceId, BigDecimal.ONE.negate(), 2, null, null, null,
+                        "Step price must not be negative"),
+                Arguments.of(resourceId, BigDecimal.ZERO, 2, null, null, null,
+                        "checkIn is required for HOTEL bookings"),
+                Arguments.of(resourceId, BigDecimal.ZERO, 2, "2026-12-10", "2026-12-10", null,
+                        "checkOut must be after checkIn"),
+                Arguments.of(resourceId, BigDecimal.ZERO, 2, "2026-12-10", "2026-12-15", List.of(),
+                        "Rooms must not be empty for HOTEL bookings"),
+                Arguments.of(resourceId, new BigDecimal("200.00"), 2, "2026-12-10", "2026-12-15", rooms,
+                        "Rooms count (2) does not match total requested rooms quantity (1)"),
+                Arguments.of(resourceId, new BigDecimal("200.00"), 1, "2026-12-10", "2026-12-15", rooms,
+                        "Step price (200.00) does not match total room price (100.00)")
+        );
     }
 
     @Test

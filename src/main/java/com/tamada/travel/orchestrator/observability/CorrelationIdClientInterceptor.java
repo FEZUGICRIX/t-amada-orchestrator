@@ -8,7 +8,9 @@ import org.springframework.stereotype.Component;
 
 import java.io.IOException;
 import java.security.SecureRandom;
+import java.util.HexFormat;
 import java.util.UUID;
+import java.util.regex.Pattern;
 
 /**
  * Исходящий HTTP-перехватчик для клиентов бронирования (RestBookingClient).
@@ -20,6 +22,7 @@ public class CorrelationIdClientInterceptor implements ClientHttpRequestIntercep
 
     public static final String HEADER_TRACEPARENT = "traceparent";
     private static final SecureRandom RANDOM = new SecureRandom();
+    private static final Pattern TRACE_ID_PATTERN = Pattern.compile("^[0-9a-f]{32}$");
 
     @Override
     public ClientHttpResponse intercept(
@@ -55,7 +58,7 @@ public class CorrelationIdClientInterceptor implements ClientHttpRequestIntercep
     private String generateW3cTraceparent(String correlationId) {
         String clean = correlationId != null ? correlationId.replace("-", "").toLowerCase() : "";
         String traceId;
-        if (clean.matches("^[0-9a-f]{32}$") && !clean.equals("00000000000000000000000000000000")) {
+        if (TRACE_ID_PATTERN.matcher(clean).matches() && !clean.equals("00000000000000000000000000000000")) {
             traceId = clean;
         } else {
             try {
@@ -69,10 +72,7 @@ public class CorrelationIdClientInterceptor implements ClientHttpRequestIntercep
 
         byte[] spanBytes = new byte[8];
         RANDOM.nextBytes(spanBytes);
-        StringBuilder spanId = new StringBuilder(16);
-        for (byte b : spanBytes) {
-            spanId.append(String.format("%02x", b));
-        }
+        String spanId = HexFormat.of().formatHex(spanBytes);
 
         return "00-" + traceId + "-" + spanId + "-01";
     }

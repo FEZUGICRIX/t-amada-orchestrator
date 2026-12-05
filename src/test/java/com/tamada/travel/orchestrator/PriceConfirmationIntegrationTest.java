@@ -257,9 +257,9 @@ class PriceConfirmationIntegrationTest {
     void shouldPauseLastStepPriceChangeAndCompensateHeldBookingsWhenUserRejects() throws Exception {
         storedOrder = CompositeOrder.create();
         ReflectionTestUtils.setField(storedOrder, "id", orderId);
-        BookingStep flightStep = storedOrder.addBookingStep(BookingType.FLIGHT, UUID.randomUUID(), new BigDecimal("10000.00"));
+        BookingStep flightStep = SupplierTestData.prepare(storedOrder.addBookingStep(BookingType.FLIGHT, UUID.randomUUID(), new BigDecimal("10000.00")));
         ReflectionTestUtils.setField(flightStep, "id", UUID.randomUUID());
-        BookingStep insuranceStep = storedOrder.addBookingStep(BookingType.INSURANCE, UUID.randomUUID(), new BigDecimal("900.00"));
+        BookingStep insuranceStep = SupplierTestData.prepare(storedOrder.addBookingStep(BookingType.INSURANCE, UUID.randomUUID(), new BigDecimal("900.00")));
         ReflectionTestUtils.setField(insuranceStep, "id", UUID.randomUUID());
 
         UUID flightExtId = UUID.randomUUID();
@@ -295,9 +295,9 @@ class PriceConfirmationIntegrationTest {
     void shouldHandlePriceChangedStatusWithoutExternalIdAndRebookOnConfirm() throws Exception {
         storedOrder = CompositeOrder.create();
         ReflectionTestUtils.setField(storedOrder, "id", orderId);
-        BookingStep flightStep = storedOrder.addBookingStep(BookingType.FLIGHT, UUID.randomUUID(), new BigDecimal("10000.00"));
+        BookingStep flightStep = SupplierTestData.prepare(storedOrder.addBookingStep(BookingType.FLIGHT, UUID.randomUUID(), new BigDecimal("10000.00")));
         ReflectionTestUtils.setField(flightStep, "id", UUID.randomUUID());
-        BookingStep hotelStep = storedOrder.addBookingStep(BookingType.HOTEL, UUID.randomUUID(), new BigDecimal("8000.00"));
+        BookingStep hotelStep = SupplierTestData.prepare(storedOrder.addBookingStep(BookingType.HOTEL, UUID.randomUUID(), new BigDecimal("8000.00")));
         ReflectionTestUtils.setField(hotelStep, "id", UUID.randomUUID());
 
         expectBookResponse(flightStep, UUID.randomUUID(), "CONFIRMED", new BigDecimal("10000.00"));
@@ -327,11 +327,11 @@ class PriceConfirmationIntegrationTest {
         orchestrationService.setParallelStepsEnabled(true);
         storedOrder = CompositeOrder.create();
         ReflectionTestUtils.setField(storedOrder, "id", orderId);
-        BookingStep flightStep = storedOrder.addBookingStep(BookingType.FLIGHT, UUID.randomUUID(), new BigDecimal("10000.00"));
+        BookingStep flightStep = SupplierTestData.prepare(storedOrder.addBookingStep(BookingType.FLIGHT, UUID.randomUUID(), new BigDecimal("10000.00")));
         ReflectionTestUtils.setField(flightStep, "id", UUID.randomUUID());
-        BookingStep hotelStep = storedOrder.addBookingStep(BookingType.HOTEL, UUID.randomUUID(), new BigDecimal("8000.00"));
+        BookingStep hotelStep = SupplierTestData.prepare(storedOrder.addBookingStep(BookingType.HOTEL, UUID.randomUUID(), new BigDecimal("8000.00")));
         ReflectionTestUtils.setField(hotelStep, "id", UUID.randomUUID());
-        BookingStep insuranceStep = storedOrder.addBookingStep(BookingType.INSURANCE, UUID.randomUUID(), new BigDecimal("900.00"));
+        BookingStep insuranceStep = SupplierTestData.prepare(storedOrder.addBookingStep(BookingType.INSURANCE, UUID.randomUUID(), new BigDecimal("900.00")));
         ReflectionTestUtils.setField(insuranceStep, "id", UUID.randomUUID());
 
         expectBookResponse(flightStep, UUID.randomUUID(), "CONFIRMED", new BigDecimal("10000.00"));

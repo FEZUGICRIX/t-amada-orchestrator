@@ -56,13 +56,13 @@ class SagaRecoveryWorkerTest {
 
         Instant expectedCutoff = fixedNow.minus(Duration.ofMinutes(2));
 
-        when(repository.findByStatusAndUpdatedAtBeforeOrderByUpdatedAtAsc(eq(OrderStatus.PROCESSING), eq(expectedCutoff)))
+        when(repository.findByStatusAndUpdatedAtBeforeOrderByUpdatedAtAsc(eq(OrderStatus.PROCESSING), eq(expectedCutoff), any(org.springframework.data.domain.Pageable.class)))
                 .thenReturn(List.of(stuckOrder));
 
         int recoveredCount = worker.recoverStuckOrders();
 
         assertEquals(1, recoveredCount);
-        verify(repository).findByStatusAndUpdatedAtBeforeOrderByUpdatedAtAsc(OrderStatus.PROCESSING, expectedCutoff);
+        verify(repository).findByStatusAndUpdatedAtBeforeOrderByUpdatedAtAsc(eq(OrderStatus.PROCESSING), eq(expectedCutoff), any(org.springframework.data.domain.Pageable.class));
         verify(orderService).recoverOrder(orderId);
     }
 
@@ -70,7 +70,7 @@ class SagaRecoveryWorkerTest {
     void shouldReturnZeroWhenNoStuckOrders() {
         Instant expectedCutoff = fixedNow.minus(Duration.ofMinutes(2));
 
-        when(repository.findByStatusAndUpdatedAtBeforeOrderByUpdatedAtAsc(eq(OrderStatus.PROCESSING), eq(expectedCutoff)))
+        when(repository.findByStatusAndUpdatedAtBeforeOrderByUpdatedAtAsc(eq(OrderStatus.PROCESSING), eq(expectedCutoff), any(org.springframework.data.domain.Pageable.class)))
                 .thenReturn(List.of());
 
         int recoveredCount = worker.recoverStuckOrders();
@@ -89,7 +89,7 @@ class SagaRecoveryWorkerTest {
         UUID id2 = UUID.randomUUID();
         ReflectionTestUtils.setField(order2, "id", id2);
 
-        when(repository.findByStatusAndUpdatedAtBeforeOrderByUpdatedAtAsc(eq(OrderStatus.PROCESSING), any(Instant.class)))
+        when(repository.findByStatusAndUpdatedAtBeforeOrderByUpdatedAtAsc(eq(OrderStatus.PROCESSING), any(Instant.class), any(org.springframework.data.domain.Pageable.class)))
                 .thenReturn(List.of(order1, order2));
 
         doThrow(new RuntimeException("Supplier unavailable")).when(orderService).recoverOrder(id1);
@@ -114,27 +114,27 @@ class SagaRecoveryWorkerTest {
         disabledWorker.onApplicationReady();
         disabledWorker.scheduledRecovery();
 
-        verify(repository, never()).findByStatusAndUpdatedAtBeforeOrderByUpdatedAtAsc(any(), any());
+        verify(repository, never()).findByStatusAndUpdatedAtBeforeOrderByUpdatedAtAsc(any(), any(), any(org.springframework.data.domain.Pageable.class));
         verify(orderService, never()).recoverOrder(any());
     }
 
     @Test
     void shouldTriggerRecoveryOnApplicationReady() {
-        when(repository.findByStatusAndUpdatedAtBeforeOrderByUpdatedAtAsc(any(), any()))
+        when(repository.findByStatusAndUpdatedAtBeforeOrderByUpdatedAtAsc(any(), any(), any(org.springframework.data.domain.Pageable.class)))
                 .thenReturn(List.of());
 
         worker.onApplicationReady();
 
-        verify(repository).findByStatusAndUpdatedAtBeforeOrderByUpdatedAtAsc(eq(OrderStatus.PROCESSING), any(Instant.class));
+        verify(repository).findByStatusAndUpdatedAtBeforeOrderByUpdatedAtAsc(eq(OrderStatus.PROCESSING), any(Instant.class), any(org.springframework.data.domain.Pageable.class));
     }
 
     @Test
     void shouldTriggerRecoveryOnSchedule() {
-        when(repository.findByStatusAndUpdatedAtBeforeOrderByUpdatedAtAsc(any(), any()))
+        when(repository.findByStatusAndUpdatedAtBeforeOrderByUpdatedAtAsc(any(), any(), any(org.springframework.data.domain.Pageable.class)))
                 .thenReturn(List.of());
 
         worker.scheduledRecovery();
 
-        verify(repository).findByStatusAndUpdatedAtBeforeOrderByUpdatedAtAsc(eq(OrderStatus.PROCESSING), any(Instant.class));
+        verify(repository).findByStatusAndUpdatedAtBeforeOrderByUpdatedAtAsc(eq(OrderStatus.PROCESSING), any(Instant.class), any(org.springframework.data.domain.Pageable.class));
     }
 }

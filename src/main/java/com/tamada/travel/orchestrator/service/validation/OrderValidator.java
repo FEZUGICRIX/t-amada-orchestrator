@@ -163,45 +163,50 @@ public class OrderValidator {
         if (booking.type() != BookingType.FLIGHT && booking.flightDirection() != null) {
             throw new InvalidBookingDataException("Flight direction can only be specified for FLIGHT bookings");
         }
-        if (booking.resourceId() == null) {
-            throw new InvalidBookingDataException("Resource id must not be null");
-        }
-        if (booking.price() != null && booking.price().compareTo(BigDecimal.ZERO) < 0) {
-            throw new InvalidBookingDataException("Step price must not be negative");
-        }
-        if (booking.type() != BookingType.HOTEL) {
-            if (booking.rooms() != null && !booking.rooms().isEmpty()) {
-                throw new InvalidBookingDataException("Rooms can only be specified for HOTEL bookings");
-            }
-            if (booking.roomsCount() != null) {
-                throw new InvalidBookingDataException("Rooms count can only be specified for HOTEL bookings");
-            }
-            if (hasText(booking.checkIn()) || hasText(booking.checkOut())) {
-                throw new InvalidBookingDataException("Check-in and check-out dates can only be specified for HOTEL bookings");
-            }
-        } else {
-            validateHotelBooking(booking);
-        }
+        validateResourceAndPrice(booking.resourceId(), booking.price());
+        validateHotelFields(booking);
+        validateFlightFields(booking);
+        validateInsuranceFields(booking);
+    }
 
-        if (booking.type() != BookingType.FLIGHT) {
-            if (hasText(booking.departureDate()) || hasText(booking.arrivalDate())) {
-                throw new InvalidBookingDataException("Departure and arrival dates can only be specified for FLIGHT bookings");
-            }
-        } else {
+    private void validateHotelFields(CreateBookingStepRequest booking) {
+        if (booking.type() == BookingType.HOTEL) {
+            validateHotelBooking(booking.price(), booking.roomsCount(), booking.checkIn(), booking.checkOut(), booking.rooms());
+            return;
+        }
+        if (booking.rooms() != null && !booking.rooms().isEmpty()) {
+            throw new InvalidBookingDataException("Rooms can only be specified for HOTEL bookings");
+        }
+        if (booking.roomsCount() != null) {
+            throw new InvalidBookingDataException("Rooms count can only be specified for HOTEL bookings");
+        }
+        if (hasText(booking.checkIn()) || hasText(booking.checkOut())) {
+            throw new InvalidBookingDataException("Check-in and check-out dates can only be specified for HOTEL bookings");
+        }
+    }
+
+    private void validateFlightFields(CreateBookingStepRequest booking) {
+        if (booking.type() == BookingType.FLIGHT) {
             validateFlightDates(booking.departureDate(), booking.arrivalDate());
+            return;
         }
+        if (hasText(booking.departureDate()) || hasText(booking.arrivalDate())) {
+            throw new InvalidBookingDataException("Departure and arrival dates can only be specified for FLIGHT bookings");
+        }
+    }
 
+    private void validateInsuranceFields(CreateBookingStepRequest booking) {
         if (booking.type() != BookingType.INSURANCE) {
             if (hasText(booking.insurancePlan()) || booking.durationDays() != null) {
                 throw new InvalidBookingDataException("Insurance plan and durationDays can only be specified for INSURANCE bookings");
             }
-        } else {
-            if (hasText(booking.insurancePlan())) {
-                InsurancePlan.fromString(booking.insurancePlan());
-            }
-            if (booking.durationDays() != null && booking.durationDays() < 1) {
-                throw new InvalidBookingDataException("Insurance durationDays must be positive");
-            }
+            return;
+        }
+        if (hasText(booking.insurancePlan())) {
+            InsurancePlan.fromString(booking.insurancePlan());
+        }
+        if (booking.durationDays() != null && booking.durationDays() < 1) {
+            throw new InvalidBookingDataException("Insurance durationDays must be positive");
         }
     }
 
@@ -333,32 +338,29 @@ public class OrderValidator {
             String checkOut,
             List<HotelRoomRequest> rooms
     ) {
+        validateResourceAndPrice(resourceId, price);
+        validateHotelBooking(price, roomsCount, checkIn, checkOut, rooms);
+    }
+
+    private void validateResourceAndPrice(UUID resourceId, BigDecimal price) {
         if (resourceId == null) {
             throw new InvalidBookingDataException("Resource id must not be null");
         }
         if (price != null && price.compareTo(BigDecimal.ZERO) < 0) {
             throw new InvalidBookingDataException("Step price must not be negative");
         }
-        CreateBookingStepRequest dummyHotel = new CreateBookingStepRequest(
-                BookingType.HOTEL,
-                resourceId,
-                price,
-                roomsCount,
-                checkIn,
-                checkOut,
-                rooms
-        );
-        validateHotelBooking(dummyHotel);
     }
 
-    private void validateHotelBooking(CreateBookingStepRequest booking) {
-        validateHotelStayDates(booking.checkIn(), booking.checkOut());
+    private void validateHotelBooking(
+            BigDecimal price, Integer roomsCount, String checkIn, String checkOut, List<HotelRoomRequest> rooms
+    ) {
+        validateHotelStayDates(checkIn, checkOut);
 
-        if (booking.rooms() == null || booking.rooms().isEmpty()) {
+        if (rooms == null || rooms.isEmpty()) {
             throw new InvalidBookingDataException("Rooms must not be empty for HOTEL bookings");
         }
 
-        for (HotelRoomRequest room : booking.rooms()) {
+        for (HotelRoomRequest room : rooms) {
             if (room == null) {
                 throw new InvalidBookingDataException("Room must not be null");
             }
@@ -370,27 +372,25 @@ public class OrderValidator {
             }
         }
 
-        int totalRoomsCount = booking.rooms().stream()
+        int totalRoomsCount = rooms.stream()
                 .mapToInt(HotelRoomRequest::effectiveQuantity)
                 .sum();
 
-        if (booking.roomsCount() != null && !booking.roomsCount().equals(totalRoomsCount)) {
+        if (roomsCount != null && !roomsCount.equals(totalRoomsCount)) {
             throw new InvalidBookingDataException(
-                    "Rooms count (" + booking.roomsCount() + ") does not match total requested rooms quantity (" + totalRoomsCount + ")"
+                    "Rooms count (" + roomsCount + ") does not match total requested rooms quantity (" + totalRoomsCount + ")"
             );
         }
 
-        BigDecimal roomsTotal = booking.rooms().stream()
+        BigDecimal roomsTotal = rooms.stream()
                 .filter(room -> room.price() != null)
                 .map(room -> room.price().multiply(BigDecimal.valueOf(room.effectiveQuantity())))
                 .reduce(BigDecimal.ZERO, BigDecimal::add);
 
-        if (booking.price() != null && booking.price().compareTo(BigDecimal.ZERO) > 0) {
-            if (booking.price().compareTo(roomsTotal) != 0) {
-                throw new InvalidBookingDataException(
-                        "Step price (" + booking.price() + ") does not match total room price (" + roomsTotal + ")"
-                );
-            }
+        if (price != null && price.compareTo(BigDecimal.ZERO) > 0 && price.compareTo(roomsTotal) != 0) {
+            throw new InvalidBookingDataException(
+                    "Step price (" + price + ") does not match total room price (" + roomsTotal + ")"
+            );
         }
     }
 

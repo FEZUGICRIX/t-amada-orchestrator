@@ -16,6 +16,8 @@ spring:
       mode: always
   flyway:
     enabled: false
+    postgresql:
+      transactional-lock: false
 
 services:
   flight:

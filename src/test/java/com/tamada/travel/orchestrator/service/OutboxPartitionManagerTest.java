@@ -59,6 +59,9 @@ class OutboxPartitionManagerTest {
         when(dataSource.getConnection()).thenReturn(connection);
         when(connection.getMetaData()).thenReturn(metaData);
         when(metaData.getDatabaseProductName()).thenReturn(productName);
+        if ("PostgreSQL".equals(productName)) {
+            when(connection.getAutoCommit()).thenReturn(true);
+        }
     }
 
     @Test
@@ -129,8 +132,8 @@ class OutboxPartitionManagerTest {
                 "CREATE TABLE IF NOT EXISTS outbox_messages_2026_11_29 PARTITION OF outbox_messages FOR VALUES FROM ('2026-11-29T00:00Z') TO ('2026-11-30T00:00Z')"
         );
 
-        // Expired & all-SENT partition detached concurrently and dropped
-        verify(jdbcTemplate).execute("ALTER TABLE outbox_messages DETACH PARTITION outbox_messages_2026_11_18 CONCURRENTLY");
+        // Expired & all-SENT partition detached atomically and dropped
+        verify(jdbcTemplate).execute("ALTER TABLE outbox_messages DETACH PARTITION outbox_messages_2026_11_18");
         verify(jdbcTemplate).execute("DROP TABLE IF EXISTS outbox_messages_2026_11_18");
 
         // Partition with unsent rows, non-expired partition, and default partition are untouched
@@ -168,9 +171,56 @@ class OutboxPartitionManagerTest {
         OutboxPartitionManager manager = new OutboxPartitionManager(jdbcTemplate, archiveProperties, FIXED_CLOCK);
         manager.maintainPartitions();
 
-        verify(jdbcTemplate).execute("ALTER TABLE outbox_messages DETACH PARTITION outbox_messages_2026_11_10 CONCURRENTLY");
+        verify(jdbcTemplate).execute("ALTER TABLE outbox_messages DETACH PARTITION outbox_messages_2026_11_10");
         verify(jdbcTemplate).execute("CREATE SCHEMA IF NOT EXISTS outbox_archive");
         verify(jdbcTemplate).execute("ALTER TABLE outbox_messages_2026_11_10 SET SCHEMA outbox_archive");
         verify(jdbcTemplate, never()).execute(contains("DROP TABLE"));
     }
+    @Test
+    void shouldAbortSessionWhenUnlockFails() throws Exception {
+        stubDatabaseProduct("PostgreSQL");
+        when(jdbcTemplate.queryForObject("SELECT pg_try_advisory_lock(?)", Boolean.class,
+                OutboxPartitionManager.ADVISORY_LOCK_KEY)).thenReturn(true);
+        when(jdbcTemplate.queryForList(anyString(), eq(String.class), eq("outbox_messages")))
+                .thenReturn(List.of());
+        when(jdbcTemplate.queryForObject("SELECT pg_advisory_unlock(?)", Boolean.class,
+                OutboxPartitionManager.ADVISORY_LOCK_KEY)).thenReturn(false);
+        var manager = new OutboxPartitionManager(jdbcTemplate, dropProperties, FIXED_CLOCK);
+
+        org.junit.jupiter.api.Assertions.assertThrows(IllegalStateException.class, manager::maintainPartitions);
+
+        verify(connection).abort(any());
+        org.junit.jupiter.api.Assertions.assertFalse(
+                org.springframework.transaction.support.TransactionSynchronizationManager.hasResource(dataSource));
+    }
+
+    @Test
+    void shouldRollbackContendedDetachAndReleaseAdvisoryLock() throws Exception {
+        stubDatabaseProduct("PostgreSQL");
+        when(jdbcTemplate.queryForObject("SELECT pg_try_advisory_lock(?)", Boolean.class,
+                OutboxPartitionManager.ADVISORY_LOCK_KEY)).thenReturn(true);
+        when(jdbcTemplate.queryForObject("SELECT pg_advisory_unlock(?)", Boolean.class,
+                OutboxPartitionManager.ADVISORY_LOCK_KEY)).thenReturn(true);
+        when(jdbcTemplate.queryForList(anyString(), eq(String.class), eq("outbox_messages")))
+                .thenReturn(List.of("outbox_messages_2026_11_18"));
+        when(jdbcTemplate.queryForObject(
+                "SELECT EXISTS (SELECT 1 FROM outbox_messages_2026_11_18 WHERE status <> 'SENT')",
+                Boolean.class)).thenReturn(false);
+        doAnswer(invocation -> {
+            String sql = invocation.getArgument(0);
+            if (sql.equals("LOCK TABLE outbox_messages IN ACCESS EXCLUSIVE MODE")) {
+                throw new org.springframework.dao.CannotAcquireLockException("busy");
+            }
+            return null;
+        }).when(jdbcTemplate).execute(anyString());
+        var manager = new OutboxPartitionManager(jdbcTemplate, dropProperties, FIXED_CLOCK);
+
+        manager.maintainPartitions();
+
+        verify(connection).rollback();
+        verify(jdbcTemplate, never()).execute(contains("DETACH PARTITION"));
+        verify(jdbcTemplate).queryForObject("SELECT pg_advisory_unlock(?)", Boolean.class,
+                OutboxPartitionManager.ADVISORY_LOCK_KEY);
+    }
+
 }

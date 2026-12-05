@@ -1,6 +1,5 @@
 package com.tamada.travel.orchestrator.observability;
 
-import com.tamada.travel.orchestrator.model.OutboxStatus;
 import com.tamada.travel.orchestrator.repository.OutboxRepository;
 import io.github.resilience4j.circuitbreaker.CircuitBreaker;
 import io.github.resilience4j.circuitbreaker.CircuitBreakerRegistry;
@@ -46,10 +45,9 @@ public class SagaOrchestratorHealthIndicator implements HealthIndicator {
 
         boolean backlogHigh = false;
         try {
-            int pendingBatchCount = outboxRepository.findByStatusOrderByCreatedAtAsc(
-                    OutboxStatus.PENDING,
+            int pendingBatchCount = outboxRepository.findPendingIds(
                     PageRequest.of(0, OUTBOX_BACKLOG_WARNING_THRESHOLD + 1)
-            ).getNumberOfElements();
+            ).size();
             details.put("outboxPendingBatchCount", pendingBatchCount);
             if (pendingBatchCount >= OUTBOX_BACKLOG_WARNING_THRESHOLD) {
                 backlogHigh = true;

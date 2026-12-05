@@ -15,6 +15,27 @@ import static org.junit.jupiter.api.Assertions.*;
 class CompositeOrderTest {
 
     @Test
+    void shouldRoundCurrentAndProposedPricingWithoutMutatingCurrentPrices() {
+        CompositeOrder order = CompositeOrder.create();
+        BookingStep hotel = order.addBookingStep(BookingType.HOTEL, UUID.randomUUID(), new BigDecimal("0.74"));
+        BookingStep cancelled = order.addBookingStep(BookingType.TRANSFER, UUID.randomUUID(), new BigDecimal("999.00"));
+        cancelled.cancelPendingOrFailed(null, null);
+        order.recalculatePricing();
+        hotel.startProcessing();
+        hotel.awaitPriceConfirmation(null, new BigDecimal("0.75"));
+
+        CompositeOrder.PricingSummary proposed = order.calculateProposedPricing();
+
+        assertEquals(new BigDecimal("0.75"), proposed.basePrice());
+        assertEquals(new BigDecimal("0.01"), proposed.serviceFee());
+        assertEquals(new BigDecimal("0.76"), proposed.totalPrice());
+        assertEquals(new BigDecimal("0.74"), order.getBasePrice());
+        assertEquals(new BigDecimal("0.00"), order.getServiceFee());
+        assertEquals(new BigDecimal("0.74"), order.getTotalPrice());
+        assertEquals(new BigDecimal("0.74"), hotel.getPrice());
+    }
+
+    @Test
     void shouldCreateOrderWithNewStatus() {
         CompositeOrder order = CompositeOrder.create();
 

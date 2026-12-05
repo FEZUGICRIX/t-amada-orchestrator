@@ -100,4 +100,35 @@ class CompositeOrderRepositoryJpaTest {
         assertEquals(order1.getId(), stuck.get(0).getId());
         assertEquals(order2.getId(), stuck.get(1).getId());
     }
+    @Test
+    void shouldPageWatchdogByTimestampAndIdWithoutLoadingBookingCollections() {
+        Instant timestamp = Instant.parse("2026-01-01T00:00:00Z");
+        for (int i = 0; i < 3; i++) {
+            CompositeOrder order = CompositeOrder.create();
+            order.addBookingStep(BookingType.FLIGHT, UUID.randomUUID());
+            order.startProcessing();
+            entityManager.persist(order);
+            entityManager.flush();
+            jdbcTemplate.update("UPDATE composite_orders SET updated_at = ? WHERE id = ?", timestamp, order.getId());
+        }
+        entityManager.clear();
+        var pageable = org.springframework.data.domain.PageRequest.of(0, 1,
+                org.springframework.data.domain.Sort.by("updatedAt", "id"));
+        var first = repository.findByStatusAndUpdatedAtBeforeOrderByUpdatedAtAsc(
+                OrderStatus.PROCESSING, timestamp.plusSeconds(1), pageable);
+        assertEquals(1, first.size());
+        org.junit.jupiter.api.Assertions.assertFalse(entityManager.getEntityManagerFactory()
+                .getPersistenceUnitUtil().isLoaded(first.getFirst(), "bookingSteps"));
+        var second = repository.findStuckOrdersAfter(OrderStatus.PROCESSING, timestamp.plusSeconds(1),
+                timestamp, first.getFirst().getId(), pageable);
+        assertEquals(1, second.size());
+        org.junit.jupiter.api.Assertions.assertNotEquals(first.getFirst().getId(), second.getFirst().getId());
+        var third = repository.findStuckOrdersAfter(OrderStatus.PROCESSING, timestamp.plusSeconds(1),
+                timestamp, second.getFirst().getId(), pageable);
+        assertEquals(1, third.size());
+        var end = repository.findStuckOrdersAfter(OrderStatus.PROCESSING, timestamp.plusSeconds(1),
+                timestamp, third.getFirst().getId(), pageable);
+        assertEquals(List.of(), end);
+    }
+
 }

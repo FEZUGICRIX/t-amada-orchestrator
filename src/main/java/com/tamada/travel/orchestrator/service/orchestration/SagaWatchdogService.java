@@ -8,6 +8,9 @@ import com.tamada.travel.orchestrator.service.CompositeOrderService;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.stereotype.Service;
+import org.springframework.data.domain.PageRequest;
+import org.springframework.data.domain.Pageable;
+import org.springframework.data.domain.Sort;
 
 import java.time.Clock;
 import java.time.Duration;
@@ -89,21 +92,27 @@ public class SagaWatchdogService {
         int maxBatches = 20;
         int batchCount = 0;
         java.util.Set<UUID> attemptedOrderIds = new java.util.HashSet<>();
+        Pageable pageable = PageRequest.of(0, batchSize, Sort.by("updatedAt", "id"));
+        Instant afterUpdatedAt = null;
+        UUID afterId = null;
 
         while (batchCount < maxBatches) {
-            List<CompositeOrder> stuckOrders = fetchStuckOrders(status, cutoff, batchSize);
+            List<CompositeOrder> stuckOrders = afterId == null
+                    ? repository.findByStatusAndUpdatedAtBeforeOrderByUpdatedAtAsc(status, cutoff, pageable)
+                    : repository.findStuckOrdersAfter(status, cutoff, afterUpdatedAt, afterId, pageable);
             if (stuckOrders == null || stuckOrders.isEmpty()) {
                 break;
             }
 
+            // Capture before the action: recovery can mutate the managed entity's timestamp.
+            CompositeOrder lastOrder = stuckOrders.getLast();
+            afterUpdatedAt = lastOrder.getUpdatedAt();
+            afterId = lastOrder.getId();
+            batchCount++;
+
             List<CompositeOrder> unhandled = stuckOrders.stream()
                     .filter(o -> !attemptedOrderIds.contains(o.getId()))
                     .toList();
-            if (unhandled.isEmpty()) {
-                break;
-            }
-
-            batchCount++;
             log.info("Watchdog found {} stuck {} order(s) for {} (batch {}/{})",
                     unhandled.size(), status, operationName, batchCount, maxBatches);
 
@@ -135,16 +144,4 @@ public class SagaWatchdogService {
         return totalProcessed;
     }
 
-    private List<CompositeOrder> fetchStuckOrders(OrderStatus status, Instant cutoff, int batchSize) {
-        try {
-            org.springframework.data.domain.Pageable pageable = org.springframework.data.domain.PageRequest.of(0, batchSize);
-            List<CompositeOrder> page = repository.findByStatusAndUpdatedAtBeforeOrderByUpdatedAtAsc(status, cutoff, pageable);
-            if (page != null && !page.isEmpty()) {
-                return page;
-            }
-        } catch (Exception ex) {
-            log.trace("Paginated query not available or mocked, falling back: {}", ex.getMessage());
-        }
-        return repository.findByStatusAndUpdatedAtBeforeOrderByUpdatedAtAsc(status, cutoff);
-    }
 }

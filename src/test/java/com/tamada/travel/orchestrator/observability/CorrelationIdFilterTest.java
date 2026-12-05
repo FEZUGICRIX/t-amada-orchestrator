@@ -23,6 +23,19 @@ class CorrelationIdFilterTest {
     }
 
     @Test
+    void shouldStripControlCharactersTrimAndTruncateAfterSanitization() throws ServletException, IOException {
+        MockHttpServletRequest request = new MockHttpServletRequest();
+        request.addHeader(CorrelationIdContext.HEADER_CORRELATION_ID, "  \u0000\t" + "x".repeat(130) + "\u007f  ");
+        MockHttpServletResponse response = new MockHttpServletResponse();
+
+        filter.doFilterInternal(request, response, (req, res) ->
+                assertEquals("x".repeat(128), CorrelationIdContext.getCorrelationId()));
+
+        assertEquals("x".repeat(128), response.getHeader(CorrelationIdContext.HEADER_CORRELATION_ID));
+        assertNull(CorrelationIdContext.getCorrelationId());
+    }
+
+    @Test
     void shouldExtractExistingCorrelationIdHeader() throws ServletException, IOException {
         MockHttpServletRequest request = new MockHttpServletRequest();
         request.addHeader(CorrelationIdContext.HEADER_CORRELATION_ID, "custom-corr-123");

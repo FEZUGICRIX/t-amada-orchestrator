@@ -139,16 +139,16 @@ class ParallelSagaExecutionIntegrationTest {
 
         storedOrder = CompositeOrder.create();
         ReflectionTestUtils.setField(storedOrder, "id", orderId);
-        BookingStep flightStep = storedOrder.addBookingStep(BookingType.FLIGHT, flightResource, new BigDecimal("15000.00"));
+        BookingStep flightStep = SupplierTestData.prepare(storedOrder.addBookingStep(BookingType.FLIGHT, flightResource, new BigDecimal("15000.00")));
         ReflectionTestUtils.setField(flightStep, "id", flightStepId);
 
-        BookingStep hotelStep = storedOrder.addBookingStep(BookingType.HOTEL, hotelResource, new BigDecimal("8000.00"));
+        BookingStep hotelStep = SupplierTestData.prepare(storedOrder.addBookingStep(BookingType.HOTEL, hotelResource, new BigDecimal("8000.00")));
         ReflectionTestUtils.setField(hotelStep, "id", hotelStepId);
 
-        BookingStep insuranceStep = storedOrder.addBookingStep(BookingType.INSURANCE, insuranceResource, new BigDecimal("1200.00"));
+        BookingStep insuranceStep = SupplierTestData.prepare(storedOrder.addBookingStep(BookingType.INSURANCE, insuranceResource, new BigDecimal("1200.00")));
         ReflectionTestUtils.setField(insuranceStep, "id", insuranceStepId);
 
-        BookingStep transferStep = storedOrder.addBookingStep(BookingType.TRANSFER, transferResource, new BigDecimal("2500.00"));
+        BookingStep transferStep = SupplierTestData.prepare(storedOrder.addBookingStep(BookingType.TRANSFER, transferResource, new BigDecimal("2500.00")));
         ReflectionTestUtils.setField(transferStep, "id", transferStepId);
 
         expectBookSuccess(BookingType.FLIGHT, flightResource, flightStepId);
@@ -183,13 +183,13 @@ class ParallelSagaExecutionIntegrationTest {
 
         storedOrder = CompositeOrder.create();
         ReflectionTestUtils.setField(storedOrder, "id", orderId);
-        BookingStep flightStep = storedOrder.addBookingStep(BookingType.FLIGHT, flightResource, new BigDecimal("15000.00"));
+        BookingStep flightStep = SupplierTestData.prepare(storedOrder.addBookingStep(BookingType.FLIGHT, flightResource, new BigDecimal("15000.00")));
         ReflectionTestUtils.setField(flightStep, "id", flightStepId);
-        BookingStep hotelStep = storedOrder.addBookingStep(BookingType.HOTEL, hotelResource, new BigDecimal("8000.00"));
+        BookingStep hotelStep = SupplierTestData.prepare(storedOrder.addBookingStep(BookingType.HOTEL, hotelResource, new BigDecimal("8000.00")));
         ReflectionTestUtils.setField(hotelStep, "id", hotelStepId);
-        BookingStep insuranceStep = storedOrder.addBookingStep(BookingType.INSURANCE, insuranceResource, new BigDecimal("1200.00"));
+        BookingStep insuranceStep = SupplierTestData.prepare(storedOrder.addBookingStep(BookingType.INSURANCE, insuranceResource, new BigDecimal("1200.00")));
         ReflectionTestUtils.setField(insuranceStep, "id", insuranceStepId);
-        BookingStep transferStep = storedOrder.addBookingStep(BookingType.TRANSFER, transferResource, new BigDecimal("2500.00"));
+        BookingStep transferStep = SupplierTestData.prepare(storedOrder.addBookingStep(BookingType.TRANSFER, transferResource, new BigDecimal("2500.00")));
         ReflectionTestUtils.setField(transferStep, "id", transferStepId);
 
         expectBookSuccess(BookingType.FLIGHT, flightResource, flightStepId, flightExtId);
@@ -252,13 +252,13 @@ class ParallelSagaExecutionIntegrationTest {
 
         storedOrder = CompositeOrder.create();
         ReflectionTestUtils.setField(storedOrder, "id", orderId);
-        BookingStep flightStep = storedOrder.addBookingStep(BookingType.FLIGHT, flightResource, new BigDecimal("15000.00"));
+        BookingStep flightStep = SupplierTestData.prepare(storedOrder.addBookingStep(BookingType.FLIGHT, flightResource, new BigDecimal("15000.00")));
         ReflectionTestUtils.setField(flightStep, "id", flightStepId);
-        BookingStep hotelStep = storedOrder.addBookingStep(BookingType.HOTEL, hotelResource, new BigDecimal("8000.00"));
+        BookingStep hotelStep = SupplierTestData.prepare(storedOrder.addBookingStep(BookingType.HOTEL, hotelResource, new BigDecimal("8000.00")));
         ReflectionTestUtils.setField(hotelStep, "id", hotelStepId);
-        BookingStep insuranceStep = storedOrder.addBookingStep(BookingType.INSURANCE, insuranceResource, new BigDecimal("1200.00"));
+        BookingStep insuranceStep = SupplierTestData.prepare(storedOrder.addBookingStep(BookingType.INSURANCE, insuranceResource, new BigDecimal("1200.00")));
         ReflectionTestUtils.setField(insuranceStep, "id", insuranceStepId);
-        BookingStep transferStep = storedOrder.addBookingStep(BookingType.TRANSFER, transferResource, new BigDecimal("2500.00"));
+        BookingStep transferStep = SupplierTestData.prepare(storedOrder.addBookingStep(BookingType.TRANSFER, transferResource, new BigDecimal("2500.00")));
         ReflectionTestUtils.setField(transferStep, "id", transferStepId);
 
         expectBookSuccess(BookingType.FLIGHT, flightResource, flightStepId, flightExtId);
@@ -305,13 +305,13 @@ class ParallelSagaExecutionIntegrationTest {
 
         storedOrder = CompositeOrder.create();
         ReflectionTestUtils.setField(storedOrder, "id", orderId);
-        BookingStep flightStep = storedOrder.addBookingStep(BookingType.FLIGHT, flightResource, new BigDecimal("15000.00"));
+        BookingStep flightStep = SupplierTestData.prepare(storedOrder.addBookingStep(BookingType.FLIGHT, flightResource, new BigDecimal("15000.00")));
         ReflectionTestUtils.setField(flightStep, "id", flightStepId);
-        BookingStep hotelStep = storedOrder.addBookingStep(BookingType.HOTEL, hotelResource, new BigDecimal("8000.00"));
+        BookingStep hotelStep = SupplierTestData.prepare(storedOrder.addBookingStep(BookingType.HOTEL, hotelResource, new BigDecimal("8000.00")));
         ReflectionTestUtils.setField(hotelStep, "id", hotelStepId);
-        BookingStep insuranceStep = storedOrder.addBookingStep(BookingType.INSURANCE, insuranceResource, new BigDecimal("1200.00"));
+        BookingStep insuranceStep = SupplierTestData.prepare(storedOrder.addBookingStep(BookingType.INSURANCE, insuranceResource, new BigDecimal("1200.00")));
         ReflectionTestUtils.setField(insuranceStep, "id", insuranceStepId);
-        BookingStep transferStep = storedOrder.addBookingStep(BookingType.TRANSFER, transferResource, new BigDecimal("2500.00"));
+        BookingStep transferStep = SupplierTestData.prepare(storedOrder.addBookingStep(BookingType.TRANSFER, transferResource, new BigDecimal("2500.00")));
         ReflectionTestUtils.setField(transferStep, "id", transferStepId);
 
         expectBookSuccess(BookingType.FLIGHT, flightResource, flightStepId, flightExtId);

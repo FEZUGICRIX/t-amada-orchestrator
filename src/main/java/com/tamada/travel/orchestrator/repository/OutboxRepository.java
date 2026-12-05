@@ -21,13 +21,17 @@ public interface OutboxRepository extends JpaRepository<OutboxMessage, UUID> {
 
     Slice<OutboxMessage> findByStatusOrderByCreatedAtAsc(OutboxStatus status, Pageable pageable);
 
-    @Query("""
-            SELECT m
-            FROM OutboxMessage m
-            WHERE m.status = com.tamada.travel.orchestrator.model.OutboxStatus.PENDING
-              AND (m.nextRetryAt IS NULL OR m.nextRetryAt <= :now)
-            ORDER BY m.createdAt ASC
-            """)
+    @Query(value = """
+            SELECT head.*
+            FROM (
+                SELECT DISTINCT ON (aggregate_id) *
+                FROM outbox_messages
+                WHERE status = 'PENDING'
+                ORDER BY aggregate_id, created_at, id
+            ) head
+            WHERE head.next_retry_at IS NULL OR head.next_retry_at <= :now
+            ORDER BY head.created_at, head.id
+            """, nativeQuery = true)
     Slice<OutboxMessage> findReadyPendingMessages(@Param("now") Instant now, Pageable pageable);
 
     List<OutboxMessage> findByStatusOrderByCreatedAtAsc(OutboxStatus status);
@@ -35,6 +39,49 @@ public interface OutboxRepository extends JpaRepository<OutboxMessage, UUID> {
     List<OutboxMessage> findByAggregateId(String aggregateId);
 
     long countByStatus(OutboxStatus status);
+
+    @Query("""
+            SELECT m.id FROM OutboxMessage m
+            WHERE m.status = com.tamada.travel.orchestrator.model.OutboxStatus.PENDING
+            ORDER BY m.createdAt ASC, m.id ASC
+            """)
+    List<UUID> findPendingIds(Pageable pageable);
+
+    @Modifying(flushAutomatically = true)
+    @Transactional
+    @Query("""
+            UPDATE OutboxMessage m
+            SET m.status = :status, m.processedAt = :processedAt,
+                m.retryCount = :retryCount, m.nextRetryAt = :nextRetryAt, m.lastError = :lastError
+            WHERE m.id = :id AND m.createdAt = :createdAt
+            """)
+    int updateDeliveryMetadata(
+            @Param("id") UUID id,
+            @Param("createdAt") Instant createdAt,
+            @Param("status") OutboxStatus status,
+            @Param("processedAt") Instant processedAt,
+            @Param("retryCount") int retryCount,
+            @Param("nextRetryAt") Instant nextRetryAt,
+            @Param("lastError") String lastError
+    );
+
+    @Modifying(flushAutomatically = true)
+    @Transactional
+    @Query("""
+            UPDATE OutboxMessage m
+            SET m.status = :status,
+                m.processedAt = :processedAt,
+                m.nextRetryAt = null
+            WHERE m.id IN :ids
+              AND m.createdAt >= :createdFrom AND m.createdAt < :createdUntil
+            """)
+    int updateStatusByIdsAndCreatedAtRange(
+            @Param("ids") Collection<UUID> ids,
+            @Param("status") OutboxStatus status,
+            @Param("processedAt") Instant processedAt,
+            @Param("createdFrom") Instant createdFrom,
+            @Param("createdUntil") Instant createdUntil
+    );
 
     @Modifying(flushAutomatically = true)
     @Transactional

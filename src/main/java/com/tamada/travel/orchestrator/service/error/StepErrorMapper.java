@@ -36,13 +36,7 @@ public class StepErrorMapper {
                     ? extEx.getUserFriendlyMessage()
                     : messageResolver.resolveBookingErrorMessage(extEx.getService(), extEx.getErrorType(), status, technicalMessage);
 
-            StepErrorDetailsResponse details = new StepErrorDetailsResponse(
-                    status,
-                    extEx.getErrorTitle(),
-                    extEx.getSupplierMessage(),
-                    extEx.getPath(),
-                    extEx.getSupplierTimestamp() != null ? extEx.getSupplierTimestamp() : Instant.now().toString()
-            );
+            StepErrorDetailsResponse details = toDetails(extEx);
 
             return new StepErrorInfo(status, errorCode, technicalMessage, userMessage, details, serialize(details));
         }
@@ -77,14 +71,17 @@ public class StepErrorMapper {
         if (exception == null) {
             return null;
         }
-        StepErrorDetailsResponse details = new StepErrorDetailsResponse(
+        return serialize(toDetails(exception));
+    }
+
+    private StepErrorDetailsResponse toDetails(ExternalBookingException exception) {
+        return new StepErrorDetailsResponse(
                 exception.getHttpStatus().value(),
                 exception.getErrorTitle(),
                 exception.getSupplierMessage(),
                 exception.getPath(),
                 exception.getSupplierTimestamp() != null ? exception.getSupplierTimestamp() : Instant.now().toString()
         );
-        return serialize(details);
     }
 
     public record StepErrorInfo(

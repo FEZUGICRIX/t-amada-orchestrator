@@ -7,10 +7,8 @@ import java.util.List;
 import java.util.UUID;
 
 /**
- * Контракт запроса на бронирование услуги во внешнем сервисе поставщика.
- * Содержит TravelTech-информацию: ресурс, ссылку брони, стоимость, валюту,
- * количество требуемых физических мест и количество пассажиров по категориям,
- * параметры номеров отеля и контакты заказчика.
+ * Internal booking context retained for client compatibility.
+ * REST calls serialize service-specific DTOs via SupplierBookingRequests.
  */
 @JsonInclude(JsonInclude.Include.NON_NULL)
 public record BookingRequest(

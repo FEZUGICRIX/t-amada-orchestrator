@@ -56,6 +56,118 @@ class StepExecutorTest {
     }
 
     @Test
+    void shouldInvokeConfirmationHandlerWithConfirmedStepInsideTransaction() {
+        CompositeOrder order = CompositeOrder.create();
+        UUID orderId = UUID.randomUUID(), stepId = UUID.randomUUID(), externalId = UUID.randomUUID();
+        BookingStep step = order.addBookingStep(BookingType.HOTEL, UUID.randomUUID());
+        ReflectionTestUtils.setField(step, "id", stepId);
+        step.startProcessing();
+        when(repository.findById(orderId)).thenReturn(Optional.of(order));
+        when(clientRegistry.book(eq(BookingType.HOTEL), any(BookingRequest.class), anyString()))
+                .thenReturn(new BookingResponse(externalId, stepId, "CONFIRMED", Instant.now()));
+        boolean[] active = {false};
+        org.mockito.Mockito.doAnswer(invocation -> {
+            active[0] = true;
+            try {
+                TransactionCallback<?> callback = invocation.getArgument(0);
+                return callback.doInTransaction(mock(TransactionStatus.class));
+            } finally {
+                active[0] = false;
+            }
+        }).when(transactionTemplate).execute(any());
+        java.util.concurrent.atomic.AtomicInteger calls = new java.util.concurrent.atomic.AtomicInteger();
+
+        var result = stepExecutor.executeStep(orderId, stepId, BookingType.HOTEL, step.getResourceId(), (loaded, confirmed) -> {
+            org.junit.jupiter.api.Assertions.assertTrue(active[0]);
+            org.junit.jupiter.api.Assertions.assertSame(order, loaded);
+            org.junit.jupiter.api.Assertions.assertSame(step, confirmed);
+            assertEquals(BookingStatus.CONFIRMED, confirmed.getStatus());
+            assertEquals(externalId.toString(), confirmed.getExternalId());
+            calls.incrementAndGet();
+        });
+
+        assertInstanceOf(StepExecutionResult.Success.class, result);
+        assertEquals(1, calls.get());
+        verify(transactionTemplate, org.mockito.Mockito.times(2)).execute(any());
+    }
+
+    @Test
+    void shouldRollBackConfirmationTransactionWhenHistoryHandlerFails() {
+        CompositeOrder order = CompositeOrder.create();
+        UUID orderId = UUID.randomUUID(), stepId = UUID.randomUUID();
+        BookingStep step = order.addBookingStep(BookingType.HOTEL, UUID.randomUUID());
+        ReflectionTestUtils.setField(step, "id", stepId);
+        step.startProcessing();
+        when(repository.findById(orderId)).thenReturn(Optional.of(order));
+        when(clientRegistry.book(eq(BookingType.HOTEL), any(BookingRequest.class), anyString()))
+                .thenReturn(new BookingResponse(UUID.randomUUID(), stepId, "CONFIRMED", Instant.now()));
+        var manager = mock(org.springframework.transaction.PlatformTransactionManager.class);
+        var status = mock(TransactionStatus.class);
+        when(manager.getTransaction(any())).thenReturn(status);
+        var executor = new StepExecutor(clientRegistry, new StepResponseValidator(), repository,
+                new TransactionTemplate(manager));
+        var error = new IllegalStateException("History write failed");
+
+        var thrown = org.junit.jupiter.api.Assertions.assertThrows(IllegalStateException.class,
+                () -> executor.executeStep(orderId, stepId, BookingType.HOTEL, step.getResourceId(),
+                        (loaded, confirmed) -> { throw error; }));
+
+        org.junit.jupiter.api.Assertions.assertSame(error, thrown);
+        verify(manager).commit(status);
+        verify(manager).rollback(status);
+    }
+
+    @Test
+    void shouldNotInvokeConfirmationHandlerForPriceChangeOrFailure() {
+        for (boolean priceChange : new boolean[]{true, false}) {
+            CompositeOrder order = CompositeOrder.create();
+            UUID orderId = UUID.randomUUID(), stepId = UUID.randomUUID();
+            BookingStep step = order.addBookingStep(BookingType.HOTEL, UUID.randomUUID(), BigDecimal.TEN);
+            ReflectionTestUtils.setField(step, "id", stepId);
+            step.startProcessing();
+            when(repository.findById(orderId)).thenReturn(Optional.of(order));
+            when(clientRegistry.book(eq(BookingType.HOTEL), any(BookingRequest.class), anyString()))
+                    .thenReturn(new BookingResponse(UUID.randomUUID(), stepId,
+                            priceChange ? "PRICE_CHANGED" : "INVALID", Instant.now(), new BigDecimal("20"), priceChange));
+
+            var result = stepExecutor.executeStep(orderId, stepId, BookingType.HOTEL, step.getResourceId(),
+                    (loaded, confirmed) -> org.junit.jupiter.api.Assertions.fail("Confirmation callback must not run"));
+
+            if (priceChange) {
+                assertInstanceOf(StepExecutionResult.PriceChanged.class, result);
+            } else {
+                assertInstanceOf(StepExecutionResult.Failure.class, result);
+            }
+        }
+    }
+
+    @Test
+    void shouldRetainAllExternalHotelIds() {
+        CompositeOrder order = CompositeOrder.create();
+        UUID orderId = UUID.randomUUID(), stepId = UUID.randomUUID();
+        UUID first = UUID.randomUUID(), second = UUID.randomUUID();
+        BookingStep step = order.addBookingStep(BookingType.HOTEL, UUID.randomUUID());
+        ReflectionTestUtils.setField(step, "id", stepId);
+        step.startProcessing();
+        when(repository.findById(orderId)).thenReturn(Optional.of(order));
+        when(clientRegistry.book(eq(BookingType.HOTEL), any(BookingRequest.class), anyString()))
+                .thenReturn(new BookingResponse(null, stepId, "CONFIRMED", Instant.now(), null, null,
+                        java.util.List.of(first, second)));
+        assertInstanceOf(StepExecutionResult.Success.class,
+                stepExecutor.executeStep(orderId, stepId, BookingType.HOTEL, step.getResourceId()));
+        assertEquals(java.util.List.of(first.toString(), second.toString()), step.getExternalIds());
+    }
+
+    @Test
+    void shouldNotCallSupplierWhenOrderCannotBeLoaded() {
+        UUID orderId = UUID.randomUUID();
+        when(repository.findById(orderId)).thenReturn(Optional.empty());
+        assertInstanceOf(StepExecutionResult.Failure.class,
+                stepExecutor.executeStep(orderId, UUID.randomUUID(), BookingType.HOTEL, UUID.randomUUID()));
+        org.mockito.Mockito.verifyNoInteractions(clientRegistry);
+    }
+
+    @Test
     void shouldForwardSelectedHotelRoomVariantDetailsInBookingRequest() {
         UUID orderId = UUID.randomUUID();
         UUID hotelResourceId = UUID.randomUUID();

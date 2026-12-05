@@ -2,6 +2,7 @@ package com.tamada.travel.orchestrator.service;
 
 import com.tamada.travel.orchestrator.config.OutboxKafkaProperties;
 import com.tamada.travel.orchestrator.model.OutboxMessage;
+import com.tamada.travel.orchestrator.model.OutboxStatus;
 import com.tamada.travel.orchestrator.observability.SagaMetrics;
 import lombok.extern.slf4j.Slf4j;
 import net.javacrumbs.shedlock.core.LockAssert;
@@ -24,6 +25,7 @@ import java.util.HashSet;
 import java.util.List;
 import java.util.Set;
 import java.util.concurrent.TimeUnit;
+import java.util.function.LongSupplier;
 
 /**
  * Фоновый воркер публикации Outbox-событий в Apache Kafka (Transactional Outbox Pattern).
@@ -45,12 +47,15 @@ import java.util.concurrent.TimeUnit;
 public class OutboxEventPublisher {
 
     private static final int MAX_BATCHES_PER_RUN = 20;
+    // Leave room for connection acquisition and status persistence after the final Kafka send.
+    private static final Duration PERSISTENCE_RESERVE = Duration.ofSeconds(30);
 
     private final OutboxService outboxService;
     private final KafkaTemplate<String, String> kafkaTemplate;
     private final OutboxKafkaProperties properties;
     private final SagaMetrics metrics;
     private final Clock clock;
+    private final LongSupplier nanoTime;
 
     public OutboxEventPublisher(
             OutboxService outboxService,
@@ -69,6 +74,18 @@ public class OutboxEventPublisher {
             @Nullable SagaMetrics metrics,
             @Nullable Clock clock
     ) {
+        this(outboxService, kafkaTemplate, properties, metrics, clock, System::nanoTime);
+    }
+
+    OutboxEventPublisher(
+            OutboxService outboxService,
+            @Nullable KafkaTemplate<String, String> kafkaTemplate,
+            OutboxKafkaProperties properties,
+            @Nullable SagaMetrics metrics,
+            @Nullable Clock clock,
+            LongSupplier nanoTime
+    ) {
+        this.nanoTime = nanoTime;
         this.outboxService = outboxService;
         this.kafkaTemplate = kafkaTemplate;
         this.properties = properties;
@@ -94,11 +111,12 @@ public class OutboxEventPublisher {
     }
 
     public int publishPendingEvents() {
+        long startedAt = nanoTime.getAsLong();
         int totalPublished = 0;
         int batchCount = 0;
         Set<String> failedAggregates = new HashSet<>();
 
-        while (batchCount < MAX_BATCHES_PER_RUN) {
+        while (batchCount < MAX_BATCHES_PER_RUN && hasSendBudget(startedAt)) {
             Slice<OutboxMessage> pendingSlice = outboxService.fetchPendingBatch(properties.batchSize());
             if (pendingSlice == null || !pendingSlice.hasContent()) {
                 break;
@@ -109,22 +127,38 @@ public class OutboxEventPublisher {
             log.debug("Found {} pending outbox message(s) to publish (batch {}/{}, limit={}, hasNext={})",
                     pendingMessages.size(), batchCount, MAX_BATCHES_PER_RUN, properties.batchSize(), pendingSlice.hasNext());
 
-            int batchPublished = publishBatch(pendingMessages, failedAggregates);
+            int batchPublished = publishBatch(pendingMessages, failedAggregates, startedAt);
             totalPublished += batchPublished;
 
-            if (batchPublished == 0 || !pendingSlice.hasNext()) {
+            if (batchPublished == 0) {
                 break;
             }
+            // Even the last slice can release another PENDING head for an aggregate just sent.
+            // Persist each batch before refetching so the database, rather than in-memory state, advances FIFO.
         }
 
         return totalPublished;
     }
 
-    private int publishBatch(List<OutboxMessage> pendingMessages, Set<String> failedAggregates) {
+    private boolean hasSendBudget(long startedAt) {
+        // send() can block up to max.block.ms before its future is returned. The producer uses
+        // sendTimeout for that bound too; reserve both waits, including a possible DLQ send.
+        Duration sendReserve = properties.sendTimeout().multipliedBy(properties.dlqEnabled() ? 4 : 2);
+        long usableNanos = properties.lockAtMostFor().minus(sendReserve).minus(PERSISTENCE_RESERVE).toNanos();
+        return usableNanos > 0 && nanoTime.getAsLong() - startedAt < usableNanos;
+    }
+
+    private int publishBatch(List<OutboxMessage> pendingMessages, Set<String> failedAggregates, long startedAt) {
         List<OutboxMessage> processedMessages = new ArrayList<>(pendingMessages.size());
         int batchPublished = 0;
 
         for (OutboxMessage message : pendingMessages) {
+            if (!hasSendBudget(startedAt) || Thread.currentThread().isInterrupted()) {
+                break;
+            }
+            if (message.getStatus() != OutboxStatus.PENDING) {
+                continue;
+            }
             String aggregateId = message.getAggregateId();
             if (aggregateId != null && failedAggregates.contains(aggregateId)) {
                 // Skip subsequent events for the same aggregate to preserve strict per-order FIFO ordering

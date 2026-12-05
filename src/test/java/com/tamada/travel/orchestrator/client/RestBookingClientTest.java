@@ -7,6 +7,7 @@ import com.tamada.travel.orchestrator.client.dto.CancelBookingResponse;
 import com.tamada.travel.orchestrator.exception.ExternalBookingErrorType;
 import com.tamada.travel.orchestrator.exception.ExternalBookingException;
 import com.tamada.travel.orchestrator.model.BookingType;
+import com.tamada.travel.orchestrator.observability.CorrelationIdContext;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.Arguments;
@@ -38,6 +39,19 @@ import static org.springframework.test.web.client.response.MockRestResponseCreat
 import static org.springframework.test.web.client.response.MockRestResponseCreators.withSuccess;
 
 class RestBookingClientTest {
+
+    private static BookingRequest validRequest(UUID resourceId, UUID bookingReference) {
+        return new BookingRequest(resourceId, bookingReference, null, null, 1, 1, 0, 0,
+                "2026-12-10", "2026-12-15", List.of(new BookingRequest.RoomDetail(
+                UUID.randomUUID(), "Standard", "Flex", BigDecimal.TEN, "stay")), null);
+    }
+
+    @Test
+    void shouldRejectMissingHotelFieldsBeforeNetworkCall() {
+        RestBookingClient client = new RestBookingClient(BookingType.HOTEL, RestClient.builder(),
+                URI.create("http://localhost:1"), "/book", "/cancel");
+        assertThrows(IllegalArgumentException.class, () -> client.book(new BookingRequest(UUID.randomUUID(), UUID.randomUUID())));
+    }
 
     @ParameterizedTest
     @MethodSource("bookingClients")
@@ -82,7 +96,7 @@ class RestBookingClientTest {
                 ));
 
         BookingResponse response = client.book(
-                new BookingRequest(resourceId, bookingReference)
+                validRequest(resourceId, bookingReference)
         );
 
         assertEquals(externalBookingId, response.id());
@@ -221,7 +235,7 @@ class RestBookingClientTest {
 
         ExternalBookingException exception = assertThrows(
                 ExternalBookingException.class,
-                () -> client.book(new BookingRequest(resourceId, bookingReference))
+                () -> client.book(validRequest(resourceId, bookingReference))
         );
 
         assertEquals(HttpStatus.GATEWAY_TIMEOUT, exception.getHttpStatus());
@@ -373,7 +387,7 @@ class RestBookingClientTest {
                                 }
                                 """.formatted(externalBookingId, bookingReference, createdAt)));
 
-        BookingResponse response = client.book(new BookingRequest(resourceId, bookingReference));
+        BookingResponse response = client.book(validRequest(resourceId, bookingReference));
 
         assertEquals(externalBookingId, response.id());
         assertEquals(bookingReference, response.bookingReference());
@@ -434,7 +448,7 @@ class RestBookingClientTest {
 
         ExternalBookingException exception = assertThrows(
                 ExternalBookingException.class,
-                () -> client.book(new BookingRequest(UUID.randomUUID(), UUID.randomUUID()))
+                () -> client.book(validRequest(UUID.randomUUID(), UUID.randomUUID()))
         );
 
         assertEquals(bookingPath, exception.getPath());
@@ -536,10 +550,7 @@ class RestBookingClientTest {
 
         ExternalBookingException exception = assertThrows(
                 ExternalBookingException.class,
-                () -> client.book(new BookingRequest(
-                        UUID.randomUUID(),
-                        UUID.randomUUID()
-                ))
+                () -> client.book(validRequest(UUID.randomUUID(), UUID.randomUUID()))
         );
         server.verify();
         return exception;
@@ -618,7 +629,7 @@ class RestBookingClientTest {
         server.expect(requestTo("http://localhost:3001/api/v1/flight/book"))
                 .andExpect(method(HttpMethod.POST))
                 .andExpect(content().contentTypeCompatibleWith(MediaType.APPLICATION_JSON))
-                .andExpect(jsonPath("$.seatsCount").value(2))
+                .andExpect(jsonPath("$.seatsCount").doesNotExist())
                 .andExpect(jsonPath("$.adultsCount").value(1))
                 .andExpect(jsonPath("$.childrenCount").value(1))
                 .andExpect(jsonPath("$.infantsCount").value(1))
@@ -678,8 +689,8 @@ class RestBookingClientTest {
                 .andExpect(jsonPath("$.bookingReference").value(bookingReference.toString()))
                 .andExpect(jsonPath("$.checkIn").value("2026-12-10"))
                 .andExpect(jsonPath("$.checkOut").value("2026-12-15"))
-                .andExpect(jsonPath("$.rooms[0].roomId").value(roomId.toString()))
-                .andExpect(jsonPath("$.rooms[0].quantity").value(2))
+                .andExpect(jsonPath("$.rooms").doesNotExist())
+                .andExpect(jsonPath("$.roomsCount").value(2))
                 .andRespond(withSuccess(
                         """
                                 {
@@ -769,10 +780,44 @@ class RestBookingClientTest {
                         RestBookingClient.HEADER_IDEMPOTENCY_KEY, expectedCancelKey))
                 .andRespond(withSuccess(cancelResponse(externalId), MediaType.APPLICATION_JSON));
 
-        client.book(new BookingRequest(hotelId, bookingReference));
-        client.book(new BookingRequest(hotelId, bookingReference), explicitBookKey);
+        client.book(validRequest(hotelId, bookingReference));
+        client.book(validRequest(hotelId, bookingReference), explicitBookKey);
         client.cancel(new CancelBookingRequest(externalId));
 
         server.verify();
+    }
+
+    @Test
+    void shouldFallbackFromBlankKeysAndPropagateCorrelationHeaderOnBothOperations() {
+        RestClient.Builder builder = RestClient.builder();
+        MockRestServiceServer server = MockRestServiceServer.bindTo(builder).build();
+        BookingClient client = hotelClient(builder);
+        UUID resourceId = UUID.randomUUID();
+        UUID bookingReference = UUID.randomUUID();
+        UUID externalId = UUID.randomUUID();
+
+        server.expect(requestTo("http://localhost:3002/api/v1/hotel/book"))
+                .andExpect(org.springframework.test.web.client.match.MockRestRequestMatchers.header(
+                        RestBookingClient.HEADER_IDEMPOTENCY_KEY,
+                        OutgoingIdempotencyKeys.forBooking(bookingReference, resourceId, 0)))
+                .andExpect(org.springframework.test.web.client.match.MockRestRequestMatchers.header(
+                        "X-Correlation-Id", "booking-correlation"))
+                .andRespond(withSuccess("{}", MediaType.APPLICATION_JSON));
+        server.expect(requestTo("http://localhost:3002/api/v1/hotel/cancel"))
+                .andExpect(org.springframework.test.web.client.match.MockRestRequestMatchers.header(
+                        RestBookingClient.HEADER_IDEMPOTENCY_KEY,
+                        OutgoingIdempotencyKeys.forCancellation(externalId)))
+                .andExpect(org.springframework.test.web.client.match.MockRestRequestMatchers.header(
+                        "X-Correlation-Id", "booking-correlation"))
+                .andRespond(withSuccess(cancelResponse(externalId), MediaType.APPLICATION_JSON));
+
+        CorrelationIdContext.setCorrelationId("booking-correlation");
+        try {
+            client.book(validRequest(resourceId, bookingReference), " ");
+            client.cancel(new CancelBookingRequest(externalId), "\t");
+            server.verify();
+        } finally {
+            CorrelationIdContext.clear();
+        }
     }
 }

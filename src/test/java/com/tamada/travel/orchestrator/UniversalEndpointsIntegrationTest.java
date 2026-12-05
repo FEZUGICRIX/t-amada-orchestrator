@@ -158,10 +158,10 @@ class UniversalEndpointsIntegrationTest {
 
         storedOrder = CompositeOrder.create();
         ReflectionTestUtils.setField(storedOrder, "id", orderId);
-        BookingStep flightStep = storedOrder.addBookingStep(BookingType.FLIGHT, flightResource, new BigDecimal("10000.00"));
+        BookingStep flightStep = SupplierTestData.prepare(storedOrder.addBookingStep(BookingType.FLIGHT, flightResource, new BigDecimal("10000.00")));
         ReflectionTestUtils.setField(flightStep, "id", UUID.randomUUID());
 
-        BookingStep hotelStep = storedOrder.addBookingStep(BookingType.HOTEL, hotelResource, new BigDecimal("5000.00"));
+        BookingStep hotelStep = SupplierTestData.prepare(storedOrder.addBookingStep(BookingType.HOTEL, hotelResource, new BigDecimal("5000.00")));
         ReflectionTestUtils.setField(hotelStep, "id", UUID.randomUUID());
 
         UUID alternativeRoomId = UUID.randomUUID();
@@ -210,6 +210,8 @@ class UniversalEndpointsIntegrationTest {
                         .contentType(MediaType.APPLICATION_JSON)
                         .content("""
                                 {
+                                  "passengers": [{"type":"ADULT","firstName":"Test","lastName":"Passenger",
+                                  "birthDate":"1990-01-01","citizenship":"RU","documentType":"Passport","documentNumber":"1234567890"}],
                                   "bookings": [
                                     {
                                       "type": "FLIGHT",
@@ -229,7 +231,7 @@ class UniversalEndpointsIntegrationTest {
     void shouldStartAsyncWhenPreferRespondAsyncHeaderProvided() throws Exception {
         storedOrder = CompositeOrder.create();
         ReflectionTestUtils.setField(storedOrder, "id", orderId);
-        BookingStep flightStep = storedOrder.addBookingStep(BookingType.FLIGHT, UUID.randomUUID(), new BigDecimal("10000.00"));
+        BookingStep flightStep = SupplierTestData.prepare(storedOrder.addBookingStep(BookingType.FLIGHT, UUID.randomUUID(), new BigDecimal("10000.00")));
         ReflectionTestUtils.setField(flightStep, "id", UUID.randomUUID());
 
         mockMvc.perform(post("/api/v1/orders/{id}/start", orderId)
@@ -242,11 +244,11 @@ class UniversalEndpointsIntegrationTest {
     void shouldCancelSingleStepViaUnifiedCancelEndpointWithStepIdInBody() throws Exception {
         storedOrder = CompositeOrder.create();
         ReflectionTestUtils.setField(storedOrder, "id", orderId);
-        BookingStep flightStep = storedOrder.addBookingStep(BookingType.FLIGHT, UUID.randomUUID(), new BigDecimal("10000.00"));
+        BookingStep flightStep = SupplierTestData.prepare(storedOrder.addBookingStep(BookingType.FLIGHT, UUID.randomUUID(), new BigDecimal("10000.00")));
         ReflectionTestUtils.setField(flightStep, "id", UUID.randomUUID());
 
         UUID transferStepId = UUID.randomUUID();
-        BookingStep transferStep = storedOrder.addBookingStep(BookingType.TRANSFER, UUID.randomUUID(), new BigDecimal("2000.00"));
+        BookingStep transferStep = SupplierTestData.prepare(storedOrder.addBookingStep(BookingType.TRANSFER, UUID.randomUUID(), new BigDecimal("2000.00")));
         ReflectionTestUtils.setField(transferStep, "id", transferStepId);
 
         mockMvc.perform(post("/api/v1/orders/{id}/cancel", orderId)

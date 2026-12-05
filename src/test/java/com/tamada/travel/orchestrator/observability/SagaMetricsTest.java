@@ -24,6 +24,42 @@ class SagaMetricsTest {
     }
 
     @Test
+    void shouldAccumulateUnknownTagsWithoutChangingMetricCardinality() {
+        metrics.incrementOrderCounter(null);
+        metrics.incrementOrderCounter(null);
+        metrics.incrementStepExecution(null, null);
+        metrics.incrementStepRetry(null, null);
+        metrics.incrementCompensation(null, false);
+        metrics.incrementRecovery(null, false);
+
+        assertEquals(2.0, registry.get("orchestrator.saga.orders.total").tag("status", "UNKNOWN").counter().count());
+        assertEquals(1.0, registry.get("orchestrator.saga.steps.total")
+                .tags("type", "UNKNOWN", "status", "UNKNOWN").counter().count());
+        assertEquals(1.0, registry.get("orchestrator.booking.client.retries.total")
+                .tags("service", "UNKNOWN", "operation", "UNKNOWN").counter().count());
+        assertEquals(1.0, registry.get("orchestrator.saga.compensations.total")
+                .tags("type", "UNKNOWN", "mode", "FULL").counter().count());
+        assertEquals(1.0, registry.get("orchestrator.saga.recovery.total")
+                .tags("mode", "UNKNOWN", "outcome", "FAILURE").counter().count());
+        assertEquals(5, registry.getMeters().size());
+    }
+
+    @Test
+    void shouldIgnoreInvalidDurationsAndRecordClientOutcomeAndOperation() {
+        metrics.recordBookingClientDuration(BookingType.FLIGHT, "cancel", false, null);
+        metrics.recordBookingClientDuration(BookingType.FLIGHT, "cancel", false, Duration.ofNanos(-1));
+        metrics.recordOrderDuration(null, Duration.ofNanos(-1));
+        assertEquals(0, registry.getMeters().size());
+
+        metrics.recordBookingClientDuration(BookingType.FLIGHT, "cancel", false, Duration.ofMillis(25));
+        metrics.recordBookingClientDuration(BookingType.FLIGHT, "cancel", false, Duration.ZERO);
+        var timer = registry.get("orchestrator.booking.client.duration")
+                .tags("service", "FLIGHT", "operation", "cancel", "outcome", "FAILURE").timer();
+        assertEquals(2, timer.count());
+        assertEquals(25.0, timer.totalTime(java.util.concurrent.TimeUnit.MILLISECONDS));
+    }
+
+    @Test
     void shouldRecordMetricsCorrectly() {
         metrics.recordOrderDuration(OrderStatus.COMPLETED, Duration.ofSeconds(2));
         assertNotNull(registry.find("orchestrator.saga.order.duration").tag("status", "COMPLETED").timer());

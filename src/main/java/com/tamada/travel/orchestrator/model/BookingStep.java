@@ -56,6 +56,25 @@ public class BookingStep {
 
     private String externalId;
 
+    @ElementCollection
+    @CollectionTable(name = "booking_step_external_ids", joinColumns = @JoinColumn(name = "step_id"))
+    @Column(name = "external_id", nullable = false)
+    @OrderColumn(name = "position")
+    private List<String> externalIds = new ArrayList<>();
+
+    public List<String> getExternalIds() {
+        return externalIds.isEmpty() && externalId != null ? List.of(externalId) : List.copyOf(externalIds);
+    }
+
+    public void retainExternalIds(List<UUID> ids) {
+        if (ids == null || ids.isEmpty()) return;
+        if (ids.stream().anyMatch(Objects::isNull)) throw new InvalidBookingDataException("External ids must not contain null");
+        externalIds.clear();
+        ids.stream().map(UUID::toString).distinct().forEach(externalIds::add);
+        if (externalId != null && !externalIds.contains(externalId)) externalIds.add(0, externalId);
+    }
+
+
     @Column(name = "price", nullable = false, precision = 12, scale = 2)
     private BigDecimal price = BigDecimal.ZERO.setScale(2, RoundingMode.HALF_UP);
 
@@ -387,12 +406,7 @@ public class BookingStep {
         }
         this.status = BookingStatus.CANCELLED;
         this.proposedPrice = null;
-        if (reason != null && !reason.isBlank()) {
-            this.cancellationReason = reason;
-        }
-        if (userMessage != null && !userMessage.isBlank()) {
-            this.userMessage = userMessage;
-        }
+        updateCancellationInfo(reason, userMessage);
     }
 
     public boolean isActiveForPricing() {
@@ -418,15 +432,14 @@ public class BookingStep {
         }
 
         this.status = BookingStatus.CANCELLED;
-        if (reason != null && !reason.isBlank()) {
-            this.cancellationReason = reason;
-        }
-        if (userMessage != null && !userMessage.isBlank()) {
-            this.userMessage = userMessage;
-        }
+        updateCancellationInfo(reason, userMessage);
     }
 
     public void markSkipped(String reason, String userMessage) {
+        updateCancellationInfo(reason, userMessage);
+    }
+
+    private void updateCancellationInfo(String reason, String userMessage) {
         if (reason != null && !reason.isBlank()) {
             this.cancellationReason = reason;
         }
@@ -465,6 +478,7 @@ public class BookingStep {
                 : BigDecimal.ZERO.setScale(2, RoundingMode.HALF_UP);
         this.status = BookingStatus.PENDING;
         this.externalId = null;
+        this.externalIds.clear();
         this.proposedPrice = null;
         this.previousPrice = null;
         this.errorCode = null;
@@ -477,7 +491,7 @@ public class BookingStep {
         this.arrivalDate = null;
         this.insurancePlan = null;
         this.durationDays = null;
-        setStayDates(checkIn, checkOut);
+        setStayDates(checkIn != null ? checkIn : this.checkIn, checkOut != null ? checkOut : this.checkOut);
     }
 
     private static String normalizeOptional(String value) {

@@ -1,17 +1,26 @@
 package com.tamada.travel.orchestrator.exception;
 
+import lombok.Getter;
 import com.tamada.travel.orchestrator.model.BookingType;
 import org.springframework.http.HttpStatusCode;
 
 public class ExternalBookingException extends RuntimeException {
 
+    @Getter
     private final HttpStatusCode httpStatus;
+    @Getter
     private final BookingType service;
+    @Getter
     private final ExternalBookingErrorType errorType;
+    @Getter
     private final String path;
+    @Getter
     private final String errorTitle;
+    @Getter
     private final String supplierTimestamp;
+    @Getter
     private final String supplierMessage;
+    @Getter
     private final String userFriendlyMessage;
 
     public ExternalBookingException(
@@ -46,38 +55,6 @@ public class ExternalBookingException extends RuntimeException {
         this.supplierTimestamp = supplierTimestamp;
         this.supplierMessage = supplierMessage != null ? supplierMessage : message;
         this.userFriendlyMessage = userFriendlyMessage;
-    }
-
-    public HttpStatusCode getHttpStatus() {
-        return httpStatus;
-    }
-
-    public BookingType getService() {
-        return service;
-    }
-
-    public ExternalBookingErrorType getErrorType() {
-        return errorType;
-    }
-
-    public String getPath() {
-        return path;
-    }
-
-    public String getErrorTitle() {
-        return errorTitle;
-    }
-
-    public String getSupplierTimestamp() {
-        return supplierTimestamp;
-    }
-
-    public String getSupplierMessage() {
-        return supplierMessage;
-    }
-
-    public String getUserFriendlyMessage() {
-        return userFriendlyMessage;
     }
 
     public boolean isRetryable() {

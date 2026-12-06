@@ -1,5 +1,6 @@
 package com.tamada.travel.orchestrator.observability;
 
+import org.jspecify.annotations.NullMarked;
 import org.springframework.http.HttpRequest;
 import org.springframework.http.client.ClientHttpRequestExecution;
 import org.springframework.http.client.ClientHttpRequestInterceptor;
@@ -18,6 +19,7 @@ import java.util.regex.Pattern;
  * заголовки во внешние микросервисы (Flight, Hotel, Insurance, Transfer).
  */
 @Component
+@NullMarked
 public class CorrelationIdClientInterceptor implements ClientHttpRequestInterceptor {
 
     public static final String HEADER_TRACEPARENT = "traceparent";
@@ -56,14 +58,14 @@ public class CorrelationIdClientInterceptor implements ClientHttpRequestIntercep
     }
 
     private String generateW3cTraceparent(String correlationId) {
-        String clean = correlationId != null ? correlationId.replace("-", "").toLowerCase() : "";
+        String clean = correlationId.replace("-", "").toLowerCase();
         String traceId;
         if (TRACE_ID_PATTERN.matcher(clean).matches() && !clean.equals("00000000000000000000000000000000")) {
             traceId = clean;
         } else {
             try {
                 java.security.MessageDigest md = java.security.MessageDigest.getInstance("SHA-256");
-                byte[] hash = md.digest(correlationId != null ? correlationId.getBytes(java.nio.charset.StandardCharsets.UTF_8) : new byte[0]);
+                byte[] hash = md.digest(correlationId.getBytes(java.nio.charset.StandardCharsets.UTF_8));
                 traceId = java.util.HexFormat.of().formatHex(hash, 0, 16);
             } catch (Exception e) {
                 traceId = UUID.randomUUID().toString().replace("-", "");

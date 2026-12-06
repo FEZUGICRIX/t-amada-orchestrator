@@ -23,17 +23,32 @@ public final class SupplierBookingRequests {
                         request.adultsCount(), request.childrenCount(), request.infantsCount(), "ECONOMY");
             }
             case HOTEL -> {
-                int count = request.rooms() == null ? 0 : request.rooms().stream()
-                        .mapToInt(room -> room.quantity() == null ? 1 : room.quantity()).sum();
-                if (count < 1 || request.checkIn() == null || request.checkOut() == null
+                if (request.rooms() == null || request.rooms().isEmpty() || request.checkIn() == null || request.checkOut() == null
                         || !LocalDate.parse(request.checkOut()).isAfter(LocalDate.parse(request.checkIn()))) {
                     throw new IllegalArgumentException("HOTEL requires rooms and valid stay dates");
                 }
-                yield new HotelBookingRequest(request.resourceId(), request.bookingReference(), count,
+                var rooms = request.rooms().stream().map(room -> {
+                    if (room == null || (room.quantity() != null && room.quantity() < 1)) {
+                        throw new IllegalArgumentException("HOTEL room and positive quantity are required");
+                    }
+                    return new HotelBookingRequest.Room(
+                            com.tamada.travel.orchestrator.dto.HotelRoomRequest.resolvedRoomId(room.roomId(), room.variantId()),
+                            room.quantity() == null ? 1 : room.quantity());
+                }).toList();
+                yield new HotelBookingRequest(request.resourceId(), request.bookingReference(), rooms,
                         request.checkIn(), request.checkOut());
             }
             case INSURANCE -> new InsuranceBookingRequest(request.resourceId(), request.bookingReference());
-            case TRANSFER -> new TransferBookingRequest(request.resourceId(), request.bookingReference());
+            case TRANSFER -> {
+                if (request.destinationAddress() == null || request.destinationAddress().isBlank()
+                        || request.destinationAddress().length() > 255) {
+                    throw new IllegalArgumentException("TRANSFER requires the selected hotel address");
+                }
+                com.tamada.travel.orchestrator.service.TransferDetailsService.validateTimes(
+                        request.outboundTime(), request.returnTime(), request.transferRouteType());
+                yield new TransferBookingRequest(request.resourceId(), request.bookingReference(),
+                        request.destinationAddress(), request.outboundTime(), request.returnTime());
+            }
         };
     }
 }

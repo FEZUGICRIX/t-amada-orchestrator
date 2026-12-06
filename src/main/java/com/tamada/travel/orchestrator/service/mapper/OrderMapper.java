@@ -145,7 +145,11 @@ public class OrderMapper {
                 step.getType() == BookingType.INSURANCE ? step.getDurationDays() : null,
                 step.getProposedPrice(),
                 step.getPreviousPrice(),
-                step.getFlightDirection()
+                step.getFlightDirection(),
+                step.getType() == BookingType.TRANSFER ? step.getDestinationAddress() : null,
+                step.getType() == BookingType.TRANSFER ? step.getOutboundTime() : null,
+                step.getType() == BookingType.TRANSFER ? step.getReturnTime() : null,
+                step.getType() == BookingType.TRANSFER ? step.getTransferRouteType() : null
         );
     }
 

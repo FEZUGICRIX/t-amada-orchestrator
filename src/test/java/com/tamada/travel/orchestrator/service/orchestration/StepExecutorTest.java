@@ -38,6 +38,41 @@ import static org.mockito.Mockito.when;
 
 class StepExecutorTest {
 
+    @Test
+    void neverDispatchesTransferWithoutConfirmedHotel() {
+        CompositeOrder order = CompositeOrder.create();
+        var transfer = order.addBookingStep(BookingType.TRANSFER, UUID.randomUUID());
+        UUID orderId = UUID.randomUUID(), stepId = UUID.randomUUID();
+        ReflectionTestUtils.setField(transfer, "id", stepId);
+        when(repository.findById(orderId)).thenReturn(Optional.of(order));
+        assertInstanceOf(StepExecutionResult.Failure.class,
+                stepExecutor.executeStep(orderId, stepId, BookingType.TRANSFER, transfer.getResourceId()));
+        org.mockito.Mockito.verifyNoInteractions(clientRegistry);
+    }
+
+    @Test
+    void forwardsExactAddressAndOffsetTimesForTransfer() {
+        CompositeOrder order = CompositeOrder.create();
+        var hotel = order.addBookingStep(BookingType.HOTEL, UUID.randomUUID());
+        hotel.startProcessing();
+        hotel.confirm(UUID.randomUUID().toString());
+        var transfer = order.addBookingStep(BookingType.TRANSFER, UUID.randomUUID());
+        transfer.setTransferDetails("Exact street, 42", "2026-12-12T23:50:00+03:00", "2026-12-15T10:00:00+03:00", "ROUND_TRIP");
+        UUID orderId = UUID.randomUUID(), stepId = UUID.randomUUID();
+        ReflectionTestUtils.setField(transfer, "id", stepId);
+        transfer.startProcessing();
+        when(repository.findById(orderId)).thenReturn(Optional.of(order));
+        when(clientRegistry.book(eq(BookingType.TRANSFER), any(), anyString())).thenReturn(
+                new BookingResponse(UUID.randomUUID(), stepId, "CONFIRMED", Instant.now()));
+        assertInstanceOf(StepExecutionResult.Success.class,
+                stepExecutor.executeStep(orderId, stepId, BookingType.TRANSFER, transfer.getResourceId()));
+        var request = ArgumentCaptor.forClass(BookingRequest.class);
+        verify(clientRegistry).book(eq(BookingType.TRANSFER), request.capture(), anyString());
+        assertEquals("Exact street, 42", request.getValue().destinationAddress());
+        assertEquals("2026-12-12T23:50:00+03:00", request.getValue().outboundTime());
+        assertEquals("2026-12-15T10:00:00+03:00", request.getValue().returnTime());
+    }
+
     private BookingClientRegistry clientRegistry;
     private CompositeOrderRepository repository;
     private TransactionTemplate transactionTemplate;

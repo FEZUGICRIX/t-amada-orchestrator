@@ -14,7 +14,10 @@ final class SupplierTestData {
         }
         if (step.getType() == BookingType.HOTEL) {
             step.setStayDates("2026-12-10", "2026-12-15");
-            step.addRoom(null, "standard", "Standard", "Flex", "RO", BigDecimal.ZERO, 1, null, null);
+            step.addRoom(java.util.UUID.randomUUID(), null, "Standard", "Flex", "RO", BigDecimal.ZERO, 1, null, null);
+        }
+        if (step.getType() == BookingType.TRANSFER) {
+            step.setTransferDetails("Exact street, 42", "2026-12-12T23:50:00+03:00", null, "ONE_WAY");
         }
         return step;
     }

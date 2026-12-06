@@ -1,6 +1,9 @@
 package com.tamada.travel.orchestrator;
 
 import com.tamada.travel.orchestrator.client.dto.BookingResponse;
+import com.tamada.travel.orchestrator.client.SupplierCatalogClient;
+import org.springframework.test.context.bean.override.mockito.MockitoBean;
+import static org.mockito.Mockito.when;
 import com.tamada.travel.orchestrator.config.SecurityProperties;
 import com.tamada.travel.orchestrator.dto.BookingStepResponse;
 import com.tamada.travel.orchestrator.dto.CreateBookingStepRequest;
@@ -45,6 +48,9 @@ import static org.junit.jupiter.api.Assertions.*;
 @SpringBootTest
 class SpringContextAndJackson3IntegrationTest {
 
+    @MockitoBean
+    private SupplierCatalogClient supplierCatalogClient;
+
     @Autowired
     private ApplicationContext applicationContext;
 
@@ -74,6 +80,9 @@ class SpringContextAndJackson3IntegrationTest {
 
     @Autowired
     private CompositeOrderRepository compositeOrderRepository;
+
+    @Autowired
+    private org.springframework.transaction.support.TransactionTemplate transactionTemplate;
 
     @Test
     void shouldWireDiBeansWithoutAmbiguityOrJackson2ObjectMapperBean() {
@@ -190,19 +199,28 @@ class SpringContextAndJackson3IntegrationTest {
 
     @Test
     void shouldExecuteReplaceHotelAndCancelPendingAndFailedStepsAcrossRealJpaBoundaries() {
+        UUID hotelId = UUID.randomUUID();
+        UUID replacementHotelId = UUID.randomUUID();
+        UUID transferId = UUID.randomUUID();
+        when(supplierCatalogClient.hotelAddress(hotelId)).thenReturn("Initial hotel address");
+        when(supplierCatalogClient.hotelAddress(replacementHotelId)).thenReturn("Replacement hotel address");
+        when(supplierCatalogClient.transferRouteType(transferId)).thenReturn("ROUND_TRIP");
         OrderResponse created = compositeOrderService.createOrder(new CreateOrderRequest(
                 List.of(
                         new CreateBookingStepRequest(BookingType.FLIGHT, UUID.randomUUID(), new BigDecimal("10000.00")),
                         new CreateBookingStepRequest(
                                 BookingType.HOTEL,
-                                UUID.randomUUID(),
+                                hotelId,
                                 new BigDecimal("8000.00"),
                                 1,
                                 "2026-12-10",
                                 "2026-12-15",
-                                List.of(new HotelRoomRequest("Стандарт", "Базовый", new BigDecimal("8000.00")))
+                                List.of(new HotelRoomRequest(UUID.randomUUID(), null, "Стандарт", "Базовый", null, new BigDecimal("8000.00"), 1, null, null))
                         ),
-                        new CreateBookingStepRequest(BookingType.TRANSFER, UUID.randomUUID(), new BigDecimal("2000.00"))
+                        new CreateBookingStepRequest(BookingType.TRANSFER, transferId, new BigDecimal("2000.00"),
+                                null, null, null, null, null, null, null, null, null,
+                                "Untrusted client address", "2026-12-10T12:00:00+05:00",
+                                "2026-12-15T10:00:00+05:00", "ONE_WAY")
                 ),
                 List.of(new PassengerRequest(
                         PassengerType.ADULT, "Иван", "Иванов", LocalDate.of(1990, 5, 15), "Россия", "PASSPORT", "4500123456"
@@ -210,14 +228,27 @@ class SpringContextAndJackson3IntegrationTest {
                 null
         ));
 
+        assertEquals("Initial hotel address", created.bookingSteps().get(2).destinationAddress());
+        assertEquals("ROUND_TRIP", created.bookingSteps().get(2).transferRouteType());
+        var persistedTransfer = compositeOrderRepository.findById(created.id()).orElseThrow()
+                .findBookingStep(created.bookingSteps().get(2).id()).orElseThrow();
+        assertEquals("Initial hotel address", persistedTransfer.getDestinationAddress());
+        assertEquals("2026-12-10T12:00:00+05:00", persistedTransfer.getOutboundTime());
+        assertEquals("2026-12-15T10:00:00+05:00", persistedTransfer.getReturnTime());
+        assertEquals("ROUND_TRIP", persistedTransfer.getTransferRouteType());
+
         OrderResponse replaced = compositeOrderService.replaceHotel(created.id(), new ReplaceHotelRequest(
-                UUID.randomUUID(),
+                replacementHotelId,
                 new BigDecimal("9000.00"),
                 "2026-12-11",
                 "2026-12-16",
-                List.of(new HotelRoomRequest("Люкс", "Завтрак", new BigDecimal("9000.00")))
+                List.of(new HotelRoomRequest(UUID.randomUUID(), null, "Люкс", "Завтрак", null, new BigDecimal("9000.00"), 1, null, null))
         ));
         assertEquals(BookingStatus.PENDING, replaced.bookingSteps().get(1).status());
+        assertEquals("Replacement hotel address", replaced.bookingSteps().get(2).destinationAddress());
+        var persistedReplacementTransfer = compositeOrderRepository.findById(created.id()).orElseThrow()
+                .findBookingStep(created.bookingSteps().get(2).id()).orElseThrow();
+        assertEquals("Replacement hotel address", persistedReplacementTransfer.getDestinationAddress());
 
         UUID transferStepId = replaced.bookingSteps().get(2).id();
         OrderResponse afterPendingCancel = compositeOrderService.cancelStep(created.id(), transferStepId);
@@ -234,5 +265,67 @@ class SpringContextAndJackson3IntegrationTest {
         OrderResponse afterFailedCancel = compositeOrderService.cancelStep(created.id(), hotelStepId);
         assertEquals(BookingStatus.CANCELLED, afterFailedCancel.bookingSteps().get(1).status());
         assertEquals(new BigDecimal("10000.00"), afterFailedCancel.basePrice());
+    }
+
+    @Test
+    void shouldPersistSelectedMealVariantsAndBookTheirRoomIdsThroughRealHttpClient() {
+        UUID hotelId = UUID.randomUUID();
+        UUID roomOnlyVariant = UUID.randomUUID();
+        UUID breakfastVariant = UUID.randomUUID();
+        var created = compositeOrderService.createOrder(new CreateOrderRequest(List.of(
+                new CreateBookingStepRequest(BookingType.FLIGHT, UUID.randomUUID(), new BigDecimal("10000.00")),
+                new CreateBookingStepRequest(BookingType.HOTEL, hotelId, new BigDecimal("4000.00"),
+                        3, "2026-12-12", "2026-12-15", List.of(
+                        new HotelRoomRequest(null, roomOnlyVariant.toString(), "Standard", "Flexible", "RO",
+                                new BigDecimal("1000.00"), 2, null, null),
+                        new HotelRoomRequest(null, breakfastVariant.toString(), "Standard", "Breakfast", "BB",
+                                new BigDecimal("2000.00"), 1, null, null))))));
+        var hotelResponse = created.bookingSteps().get(1);
+        assertEquals(3, hotelResponse.roomsCount());
+        assertEquals(List.of("RO", "BB"), hotelResponse.rooms().stream().map(r -> r.mealType()).toList());
+
+        transactionTemplate.executeWithoutResult(status -> {
+            var stored = compositeOrderRepository.findById(created.id()).orElseThrow();
+            var hotel = stored.findBookingStep(hotelResponse.id()).orElseThrow();
+            assertEquals(3, hotel.getRoomsCount());
+            assertEquals("2026-12-12", hotel.getCheckIn());
+            assertEquals("2026-12-15", hotel.getCheckOut());
+            assertEquals(List.of(roomOnlyVariant.toString(), breakfastVariant.toString()),
+                    hotel.getRooms().stream().map(r -> r.getVariantId()).toList());
+            assertEquals(List.of("RO", "BB"), hotel.getRooms().stream().map(r -> r.getMealType()).toList());
+            assertEquals(List.of(2, 1), hotel.getRooms().stream().map(r -> r.getQuantity()).toList());
+            stored.startProcessing();
+            hotel.startProcessing();
+        });
+
+        var builder = org.springframework.web.client.RestClient.builder();
+        var server = org.springframework.test.web.client.MockRestServiceServer.bindTo(builder).build();
+        var client = new com.tamada.travel.orchestrator.client.RestBookingClient(BookingType.HOTEL,
+                builder, java.net.URI.create("http://hotel.test"), "/api/v1/hotel/book", "/api/v1/hotel/cancel");
+        UUID externalId = UUID.randomUUID();
+        server.expect(org.springframework.test.web.client.match.MockRestRequestMatchers.requestTo("http://hotel.test/api/v1/hotel/book"))
+                .andExpect(org.springframework.test.web.client.match.MockRestRequestMatchers.method(org.springframework.http.HttpMethod.POST))
+                .andExpect(request -> {
+                    var body = ((org.springframework.mock.http.client.MockClientHttpRequest) request).getBodyAsString();
+                    assertEquals(jsonMapper.readTree("""
+                            {"resourceId":"%s","bookingReference":"%s","checkIn":"2026-12-12",
+                             "checkOut":"2026-12-15","rooms":[{"roomId":"%s","quantity":2},{"roomId":"%s","quantity":1}]}
+                            """.formatted(hotelId, hotelResponse.id(), roomOnlyVariant, breakfastVariant)),
+                            jsonMapper.readTree(body));
+                })
+                .andRespond(org.springframework.test.web.client.response.MockRestResponseCreators.withSuccess("""
+                        {"id":"%s","bookingReference":"%s","status":"CONFIRMED","price":4000.00}
+                        """.formatted(externalId, hotelResponse.id()), org.springframework.http.MediaType.APPLICATION_JSON));
+        var executor = new com.tamada.travel.orchestrator.service.orchestration.StepExecutor(
+                new com.tamada.travel.orchestrator.client.BookingClientRegistry(List.of(client)),
+                new com.tamada.travel.orchestrator.service.orchestration.StepResponseValidator(),
+                compositeOrderRepository, transactionTemplate);
+        var result = executor.executeStep(created.id(), hotelResponse.id(), BookingType.HOTEL, hotelId, (order, step) -> { });
+        assertInstanceOf(com.tamada.travel.orchestrator.service.orchestration.StepExecutionResult.Success.class, result);
+        server.verify();
+        var confirmedHotel = compositeOrderRepository.findById(created.id()).orElseThrow()
+                .findBookingStep(hotelResponse.id()).orElseThrow();
+        assertEquals(BookingStatus.CONFIRMED, confirmedHotel.getStatus());
+        assertEquals(externalId.toString(), confirmedHotel.getExternalId());
     }
 }

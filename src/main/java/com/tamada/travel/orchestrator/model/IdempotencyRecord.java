@@ -28,7 +28,7 @@ public class IdempotencyRecord {
     @Column(name = "idempotency_key", nullable = false, length = 128)
     private String key;
 
-    @Column(name = "request_path", nullable = false, length = 255)
+    @Column(name = "request_path", nullable = false)
     private String requestPath;
 
     @Column(name = "request_hash", nullable = false, length = 64)

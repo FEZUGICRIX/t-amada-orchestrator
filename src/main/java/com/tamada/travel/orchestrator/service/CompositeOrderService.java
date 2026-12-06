@@ -1,5 +1,6 @@
 package com.tamada.travel.orchestrator.service;
 
+import lombok.extern.slf4j.Slf4j;
 import com.tamada.travel.orchestrator.dto.CreateBookingStepRequest;
 import com.tamada.travel.orchestrator.dto.CreateOrderRequest;
 import com.tamada.travel.orchestrator.dto.OrderOperationHistoryResponse;
@@ -20,8 +21,6 @@ import com.tamada.travel.orchestrator.service.orchestration.SagaCompensator;
 import com.tamada.travel.orchestrator.service.orchestration.SagaLock;
 import com.tamada.travel.orchestrator.service.sse.OrderSseService;
 import com.tamada.travel.orchestrator.service.validation.OrderValidator;
-import org.slf4j.Logger;
-import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.beans.factory.annotation.Qualifier;
 import org.springframework.data.domain.Page;
@@ -52,9 +51,8 @@ import static com.tamada.travel.orchestrator.service.support.OrderAssociations.i
  * асинхронный запуск саги и подписку на SSE с публикацией строго после коммита транзакции.
  */
 @Service
+@Slf4j
 public class CompositeOrderService {
-
-    private static final Logger log = LoggerFactory.getLogger(CompositeOrderService.class);
 
     private final CompositeOrderRepository repository;
     private final BookingOrchestrationService orchestrationService;
@@ -124,6 +122,17 @@ public class CompositeOrderService {
         this.transactionTemplate = transactionTemplate;
     }
 
+    private TransferDetailsService transferDetailsService;
+
+    @Autowired
+    public void setTransferDetailsService(TransferDetailsService transferDetailsService) {
+        this.transferDetailsService = transferDetailsService;
+    }
+
+    private void resolveTransferDetails(CompositeOrder order) {
+        if (transferDetailsService != null) transferDetailsService.resolve(order);
+    }
+
     @Transactional
     public OrderResponse createOrder(CreateOrderRequest request) {
         CompositeOrder order = requestAssembler.assemble(request);
@@ -141,6 +150,7 @@ public class CompositeOrderService {
                 null
         );
 
+        resolveTransferDetails(order);
         CompositeOrder savedOrder = repository.save(order);
 
         if (outboxService != null) {
@@ -187,6 +197,7 @@ public class CompositeOrderService {
                 .toList();
     }
 
+    @Transactional(readOnly = true)
     public SseEmitter subscribeToOrderEvents(UUID id, boolean start) {
         return subscribeToOrderEvents(id, start, null);
     }
@@ -316,6 +327,8 @@ public class CompositeOrderService {
             validator.validateBookingStep(effective);
             StepModificationTarget target = inTransaction(() -> resolveModificationTarget(orderId, stepId, type, effective));
 
+            if (target.isHotel()) prepareDependentTransfers(orderId, true);
+
             if (target.needsCompensation() && compensator != null) {
                 String compReason = target.isHotel() ? "Замена отеля на альтернативный" : "Модификация шага бронирования";
                 String compUserMsg = target.isHotel()
@@ -323,6 +336,7 @@ public class CompositeOrderService {
                         : "Бронирование услуги отменено пользователем для модификации шага.";
 
                 compensator.compensateSingleStep(orderId, target.stepId(), compReason, compUserMsg);
+                requireCancelled(orderId, target.stepId());
             }
 
             return inTransaction(() -> applyStepModification(orderId, target.stepId(), target.isHotel(), effective));
@@ -422,10 +436,16 @@ public class CompositeOrderService {
             step.setFlightDates(request.departureDate(), request.arrivalDate());
         } else if (step.getType() == BookingType.INSURANCE && insuranceResult != null) {
             step.setInsuranceDetails(insuranceResult.plan(), insuranceResult.durationDays());
+        } else if (step.getType() == BookingType.TRANSFER) {
+            step.setTransferDetails(request.destinationAddress(), request.outboundTime(),
+                    request.returnTime(), request.transferRouteType());
         }
 
         if (step.getType() == BookingType.FLIGHT || step.getType() == BookingType.HOTEL) {
             recalculatePendingInsuranceIfPresent(order);
+        }
+        if (isHotel || step.getType() == BookingType.TRANSFER || step.getType() == BookingType.FLIGHT) {
+            resolveTransferDetails(order);
         }
         order.refreshStatusAfterStepResolution();
         order.recalculatePricing();
@@ -485,6 +505,8 @@ public class CompositeOrderService {
         return withLock(orderId, () -> {
             StepCancellationTarget target = inTransaction(() -> resolveCancellationTarget(orderId, stepId));
 
+            if (target.stepType() == BookingType.HOTEL) prepareDependentTransfers(orderId, false);
+
             if (target.requiresCompensator()) {
                 compensator.compensateSingleStep(
                         orderId,
@@ -505,6 +527,45 @@ public class CompositeOrderService {
             }
 
             return inTransaction(() -> applyCancelSkippedStep(orderId, target.stepId()));
+        });
+    }
+
+    /** Executed under the same saga lock as the hotel operation. */
+    private void prepareDependentTransfers(UUID orderId, boolean replacingHotel) {
+        List<UUID> transferIds = inTransaction(() -> repository.findById(orderId)
+                .orElseThrow(() -> new OrderNotFoundException(orderId)).getBookingSteps().stream()
+                .filter(s -> s.getType() == BookingType.TRANSFER && s.getStatus() != BookingStatus.CANCELLED)
+                .filter(s -> !replacingHotel || (s.getStatus() != BookingStatus.PENDING && s.getStatus() != BookingStatus.FAILED))
+                .map(BookingStep::getId).toList());
+        for (UUID transferId : transferIds) {
+            StepCancellationTarget target = inTransaction(() -> resolveCancellationTarget(orderId, transferId));
+            if (target.requiresCompensator()) {
+                compensator.compensateSingleStep(orderId, transferId,
+                        "Hotel dependency changed", "Transfer cancelled because the hotel changed.");
+                requireCancelled(orderId, transferId);
+                if (replacingHotel) {
+                    inTransaction(() -> {
+                        CompositeOrder order = repository.findById(orderId).orElseThrow();
+                        BookingStep transfer = order.findBookingStep(transferId).orElseThrow();
+                        transfer.replace(transfer.getResourceId(), transfer.getPrice());
+                        repository.save(order);
+                        return true;
+                    });
+                }
+            } else if (!replacingHotel) {
+                inTransaction(() -> applyCancelSkippedStep(orderId, transferId));
+            }
+        }
+    }
+
+    private void requireCancelled(UUID orderId, UUID stepId) {
+        inTransaction(() -> {
+            BookingStep step = repository.findById(orderId).orElseThrow()
+                    .findBookingStep(stepId).orElseThrow();
+            if (step.getStatus() != BookingStatus.CANCELLED) {
+                throw new InvalidStateTransitionException("Step cancellation did not complete: " + stepId);
+            }
+            return true;
         });
     }
 

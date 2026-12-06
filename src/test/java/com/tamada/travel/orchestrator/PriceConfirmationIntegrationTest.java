@@ -168,6 +168,7 @@ class PriceConfirmationIntegrationTest {
                                       "checkOut": "2026-12-16",
                                       "rooms": [
                                         {
+                                          "roomId": "10000000-0000-4000-8000-000000000001",
                                           "category": "Стандарт",
                                           "tariff": "Базовый",
                                           "price": 9100.00,

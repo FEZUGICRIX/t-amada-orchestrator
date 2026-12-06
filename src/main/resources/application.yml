@@ -37,10 +37,6 @@ spring:
 
   kafka:
     bootstrap-servers: ${KAFKA_BOOTSTRAP_SERVERS:localhost:9092}
-    producer:
-      key-serializer: org.apache.kafka.common.serialization.StringSerializer
-      value-serializer: org.apache.kafka.common.serialization.StringSerializer
-      acks: all
 
 services:
   flight:
@@ -72,14 +68,11 @@ management:
         enabled: true
       group:
         liveness:
-          include: livenessState
+          include: [livenessState]
         readiness:
-          include: readinessState,db
+          include: [readinessState, db]
     prometheus:
       access: unrestricted
-  health:
-    circuitbreakers:
-      enabled: false
 
 saga:
   recovery:

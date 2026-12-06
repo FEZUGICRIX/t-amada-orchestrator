@@ -1,9 +1,8 @@
 package com.tamada.travel.orchestrator.service.security;
 
+import lombok.extern.slf4j.Slf4j;
 import jakarta.persistence.AttributeConverter;
 import jakarta.persistence.Converter;
-import org.slf4j.Logger;
-import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.context.properties.EnableConfigurationProperties;
 import org.springframework.stereotype.Component;
@@ -27,9 +26,9 @@ import java.util.Base64;
 @Converter
 @Component
 @EnableConfigurationProperties(EncryptionProperties.class)
+@Slf4j
 public class EncryptedStringConverter implements AttributeConverter<String, String> {
 
-    private static final Logger log = LoggerFactory.getLogger(EncryptedStringConverter.class);
     private static final String PREFIX = "enc:v1:";
     private static final String ALGORITHM = "AES/GCM/NoPadding";
     private static final int GCM_TAG_LENGTH_BITS = 128;

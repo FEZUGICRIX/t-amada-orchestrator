@@ -1,5 +1,6 @@
 package com.tamada.travel.orchestrator.observability;
 
+import org.jspecify.annotations.NullMarked;
 import com.tamada.travel.orchestrator.config.SecurityProperties;
 import com.tamada.travel.orchestrator.exception.ProblemDetailFactory;
 import jakarta.annotation.PostConstruct;
@@ -32,6 +33,7 @@ import java.security.MessageDigest;
 @Order(Ordered.HIGHEST_PRECEDENCE + 5)
 @EnableConfigurationProperties(SecurityProperties.class)
 @Slf4j
+@NullMarked
 public class ApiKeyAuthFilter extends OncePerRequestFilter {
 
     private final SecurityProperties properties;

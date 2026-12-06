@@ -1,5 +1,6 @@
 package com.tamada.travel.orchestrator.observability;
 
+import lombok.Getter;
 import com.tamada.travel.orchestrator.model.BookingStatus;
 import com.tamada.travel.orchestrator.model.BookingType;
 import com.tamada.travel.orchestrator.model.OrderStatus;
@@ -21,6 +22,7 @@ import java.time.Duration;
 @Component
 public class SagaMetrics {
 
+    @Getter
     private final MeterRegistry registry;
 
     public SagaMetrics(MeterRegistry registry) {
@@ -124,7 +126,4 @@ public class SagaMetrics {
                 .increment();
     }
 
-    public MeterRegistry getRegistry() {
-        return registry;
-    }
 }

@@ -210,7 +210,7 @@ class SagaConcurrencyAndInterruptionTest {
                         new BigDecimal("7000.00"),
                         "2026-12-10",
                         "2026-12-15",
-                        List.of(new HotelRoomRequest("Стандарт", "Базовый", new BigDecimal("7000.00")))
+                        List.of(new HotelRoomRequest(UUID.randomUUID(), null, "Стандарт", "Базовый", null, new BigDecimal("7000.00"), 1, null, null))
                 ));
             } catch (InvalidStateTransitionException ex) {
                 if (ex.getMessage().contains("currently locked")) {

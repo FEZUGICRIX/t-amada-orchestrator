@@ -1,0 +1,20 @@
+# Qodana configuration: https://www.jetbrains.com/help/qodana/qodana-yaml.html
+# Do not store secrets here: this file is included in the analysis report.
+version: "1.0"
+
+linter: jetbrains/qodana-jvm:2026.3
+
+# Broader correctness and maintainability checks than qodana.starter.
+# The built-in profile also respects .gitignore; keep tests in the analysis scope.
+profile:
+  name: qodana.recommended
+
+# Match pom.xml and the build-and-test CI job.
+projectJDK: "21"
+
+# Block serious findings without imposing an arbitrary limit on minor warnings.
+# With a baseline, these thresholds apply to new findings.
+failureConditions:
+  severityThresholds:
+    critical: 0
+    high: 0

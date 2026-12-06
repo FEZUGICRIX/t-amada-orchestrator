@@ -74,6 +74,109 @@ class CompositeOrderServiceTest {
     private CompositeOrderService service;
 
     @Test
+    void cancellingHotelCancelsDependentPendingTransfer() {
+        CompositeOrder order = CompositeOrder.create();
+        BookingStep hotel = order.addBookingStep(BookingType.HOTEL, UUID.randomUUID(), BigDecimal.TEN);
+        BookingStep transfer = order.addBookingStep(BookingType.TRANSFER, UUID.randomUUID(), BigDecimal.ONE);
+        UUID orderId = UUID.randomUUID();
+        UUID hotelId = UUID.randomUUID();
+        org.springframework.test.util.ReflectionTestUtils.setField(order, "id", orderId);
+        org.springframework.test.util.ReflectionTestUtils.setField(hotel, "id", hotelId);
+        org.springframework.test.util.ReflectionTestUtils.setField(transfer, "id", UUID.randomUUID());
+        when(repository.findById(orderId)).thenReturn(Optional.of(order));
+        when(repository.save(any())).thenAnswer(i -> i.getArgument(0));
+        service.cancelStep(orderId, hotelId);
+        assertEquals(BookingStatus.CANCELLED, transfer.getStatus());
+        assertEquals(BookingStatus.CANCELLED, hotel.getStatus());
+    }
+
+    @Test
+    void transferCompensationFailurePreventsHotelCancellation() {
+        CompositeOrder order = CompositeOrder.create();
+        BookingStep hotel = order.addBookingStep(BookingType.HOTEL, UUID.randomUUID(), BigDecimal.TEN);
+        BookingStep transfer = order.addBookingStep(BookingType.TRANSFER, UUID.randomUUID(), BigDecimal.ONE);
+        UUID orderId = UUID.randomUUID();
+        UUID hotelId = UUID.randomUUID();
+        UUID transferId = UUID.randomUUID();
+        org.springframework.test.util.ReflectionTestUtils.setField(order, "id", orderId);
+        org.springframework.test.util.ReflectionTestUtils.setField(hotel, "id", hotelId);
+        org.springframework.test.util.ReflectionTestUtils.setField(transfer, "id", transferId);
+        transfer.startProcessing();
+        transfer.confirm("transfer-booking");
+        when(repository.findById(orderId)).thenReturn(Optional.of(order));
+        doThrow(new IllegalStateException("supplier unavailable")).when(compensator)
+                .compensateSingleStep(eq(orderId), eq(transferId), any(), any());
+        assertThrows(IllegalStateException.class, () -> service.cancelStep(orderId, hotelId));
+        assertEquals(BookingStatus.PENDING, hotel.getStatus());
+    }
+
+    @Test
+    void replacingHotelCompensatesAndRebooksConfirmedTransfer() {
+        var transactionManager = mock(org.springframework.transaction.PlatformTransactionManager.class);
+        org.springframework.test.util.ReflectionTestUtils.setField(service, "transactionTemplate",
+                new org.springframework.transaction.support.TransactionTemplate(transactionManager));
+        CompositeOrder order = CompositeOrder.create();
+        BookingStep hotel = order.addBookingStep(BookingType.HOTEL, UUID.randomUUID(), BigDecimal.TEN);
+        BookingStep transfer = order.addBookingStep(BookingType.TRANSFER, UUID.randomUUID(), BigDecimal.ONE);
+        UUID orderId = UUID.randomUUID();
+        UUID hotelId = UUID.randomUUID();
+        UUID transferId = UUID.randomUUID();
+        org.springframework.test.util.ReflectionTestUtils.setField(order, "id", orderId);
+        org.springframework.test.util.ReflectionTestUtils.setField(hotel, "id", hotelId);
+        org.springframework.test.util.ReflectionTestUtils.setField(transfer, "id", transferId);
+        transfer.startProcessing();
+        transfer.confirm("old-transfer-booking");
+        int epoch = transfer.getIdempotencyEpoch();
+        when(repository.findById(orderId)).thenReturn(Optional.of(order));
+        when(repository.save(any())).thenAnswer(i -> i.getArgument(0));
+        doAnswer(i -> { transfer.startCancelling(); transfer.cancel(); return null; })
+                .when(compensator).compensateSingleStep(eq(orderId), eq(transferId), any(), any());
+
+        UUID replacement = UUID.randomUUID();
+        service.replaceStep(orderId, hotelId, validHotelStep(replacement, BigDecimal.TEN));
+
+        assertEquals(replacement, hotel.getResourceId());
+        assertEquals(BookingStatus.PENDING, transfer.getStatus());
+        assertNull(transfer.getExternalId());
+        assertEquals(epoch + 1, transfer.getIdempotencyEpoch());
+    }
+
+    @Test
+    void hotelCompensationFailurePreservesHotelAndTransferSelection() {
+        CompositeOrder order = CompositeOrder.create();
+        BookingStep hotel = order.addBookingStep(BookingType.HOTEL, UUID.randomUUID(), BigDecimal.TEN);
+        BookingStep transfer = order.addBookingStep(BookingType.TRANSFER, UUID.randomUUID(), BigDecimal.ONE);
+        UUID orderId = UUID.randomUUID();
+        UUID hotelId = UUID.randomUUID();
+        UUID transferId = UUID.randomUUID();
+        org.springframework.test.util.ReflectionTestUtils.setField(order, "id", orderId);
+        org.springframework.test.util.ReflectionTestUtils.setField(hotel, "id", hotelId);
+        org.springframework.test.util.ReflectionTestUtils.setField(transfer, "id", transferId);
+        transfer.startProcessing();
+        transfer.confirm("old-transfer-booking");
+        hotel.startProcessing();
+        hotel.confirm("old-hotel-booking");
+        UUID oldHotel = hotel.getResourceId();
+        int epoch = transfer.getIdempotencyEpoch();
+        when(repository.findById(orderId)).thenReturn(Optional.of(order));
+        when(repository.save(any())).thenAnswer(i -> i.getArgument(0));
+        doAnswer(i -> { transfer.startCancelling(); transfer.cancel(); return null; })
+                .when(compensator).compensateSingleStep(eq(orderId), eq(transferId), any(), any());
+
+        doThrow(new IllegalStateException("hotel cancellation failed")).when(compensator)
+                .compensateSingleStep(eq(orderId), eq(hotelId), any(), any());
+        UUID replacement = UUID.randomUUID();
+        assertThrows(IllegalStateException.class, () ->
+                service.replaceStep(orderId, hotelId, validHotelStep(replacement, BigDecimal.TEN)));
+
+        assertEquals(oldHotel, hotel.getResourceId());
+        assertEquals(BookingStatus.CONFIRMED, hotel.getStatus());
+        assertEquals(BookingStatus.PENDING, transfer.getStatus());
+        assertNull(transfer.getExternalId());
+        assertEquals(epoch + 1, transfer.getIdempotencyEpoch());
+    }
+
+    @Test
     void shouldCreateOrder() {
         UUID flightResourceId = UUID.randomUUID();
         UUID hotelResourceId = UUID.randomUUID();
@@ -367,7 +470,7 @@ class CompositeOrderServiceTest {
         List<HotelRoomRequest> rooms = List.of(
                 new HotelRoomRequest(
                         catalogRoomId,
-                        "var-luxe-bb",
+                        catalogRoomId.toString(),
                         "Люкс",
                         "С завтраком",
                         "BB",
@@ -376,7 +479,7 @@ class CompositeOrderServiceTest {
                         "Бесплатная отмена до 14:00 дня заезда",
                         "Завтрак включен"
                 ),
-                new HotelRoomRequest("Стандарт", "Без питания", new BigDecimal("8000.00"), "Невозвратный тариф")
+                new HotelRoomRequest(UUID.randomUUID(), null, "Стандарт", "Без питания", null, new BigDecimal("8000.00"), 1, null, "Невозвратный тариф")
         );
 
         CreateBookingStepRequest hotelStepReq = new CreateBookingStepRequest(
@@ -417,7 +520,7 @@ class CompositeOrderServiceTest {
 
         var room1 = stepResponse.rooms().get(0);
         assertEquals(catalogRoomId, room1.roomId());
-        assertEquals("var-luxe-bb", room1.variantId());
+        assertEquals(catalogRoomId.toString(), room1.variantId());
         assertEquals("Люкс", room1.category());
         assertEquals("С завтраком", room1.tariff());
         assertEquals("BB", room1.mealType());
@@ -456,8 +559,8 @@ class CompositeOrderServiceTest {
                 "2026-12-10",
                 "2026-12-15",
                 List.of(
-                        new HotelRoomRequest("Люкс", "С завтраком", new BigDecimal("5000.00")),
-                        new HotelRoomRequest("Стандарт", "Базовый", new BigDecimal("5000.00"))
+                        new HotelRoomRequest(UUID.randomUUID(), null, "Люкс", "С завтраком", null, new BigDecimal("5000.00"), 1, null, null),
+                        new HotelRoomRequest(UUID.randomUUID(), null, "Стандарт", "Базовый", null, new BigDecimal("5000.00"), 1, null, null)
                 )
         );
 
@@ -502,7 +605,7 @@ class CompositeOrderServiceTest {
                 UUID.randomUUID(),
                 new BigDecimal("10000.00"),
                 1,
-                List.of(new HotelRoomRequest("Люкс", "Тариф", new BigDecimal("10000.00")))
+                List.of(new HotelRoomRequest(UUID.randomUUID(), null, "Люкс", "Тариф", null, new BigDecimal("10000.00"), 1, null, null))
         );
 
         CreateOrderRequest request = new CreateOrderRequest(List.of(flightStep));
@@ -527,8 +630,8 @@ class CompositeOrderServiceTest {
                 "2026-12-10",
                 "2026-12-15",
                 List.of(
-                        new HotelRoomRequest("Люкс", "С завтраком", new BigDecimal("6000.00")),
-                        new HotelRoomRequest("Стандарт", "Базовый", new BigDecimal("6000.00"))
+                        new HotelRoomRequest(UUID.randomUUID(), null, "Люкс", "С завтраком", null, new BigDecimal("6000.00"), 1, null, null),
+                        new HotelRoomRequest(UUID.randomUUID(), null, "Стандарт", "Базовый", null, new BigDecimal("6000.00"), 1, null, null)
                 )
         );
 
@@ -622,7 +725,7 @@ class CompositeOrderServiceTest {
                 new BigDecimal("9500.00"),
                 "2026-12-12",
                 "2026-12-18",
-                List.of(new HotelRoomRequest("Стандарт", "Базовый", new BigDecimal("9500.00")))
+                List.of(new HotelRoomRequest(UUID.randomUUID(), null, "Стандарт", "Базовый", null, new BigDecimal("9500.00"), 1, null, null))
         );
         OrderResponse response = service.replaceHotel(orderId, request);
 
@@ -676,7 +779,7 @@ class CompositeOrderServiceTest {
                 new BigDecimal("11000.00"),
                 "2026-12-15",
                 "2026-12-20",
-                List.of(new HotelRoomRequest("Люкс", "С завтраком", new BigDecimal("11000.00")))
+                List.of(new HotelRoomRequest(UUID.randomUUID(), null, "Люкс", "С завтраком", null, new BigDecimal("11000.00"), 1, null, null))
         );
         OrderResponse response = service.replaceHotel(orderId, request);
 
@@ -831,7 +934,7 @@ class CompositeOrderServiceTest {
                 1,
                 "2026-12-10",
                 "2026-12-16",
-                List.of(new HotelRoomRequest("Стандарт", "Базовый", new BigDecimal("9100.00")))
+                List.of(new HotelRoomRequest(UUID.randomUUID(), null, "Стандарт", "Базовый", null, new BigDecimal("9100.00"), 1, null, null))
         );
         CreateBookingStepRequest insurance = new CreateBookingStepRequest(
                 BookingType.INSURANCE,
@@ -888,7 +991,7 @@ class CompositeOrderServiceTest {
                 1,
                 "2026-12-10",
                 "2026-12-16",
-                List.of(new HotelRoomRequest("Стандарт", "Базовый", new BigDecimal("8000.00")))
+                List.of(new HotelRoomRequest(UUID.randomUUID(), null, "Стандарт", "Базовый", null, new BigDecimal("8000.00"), 1, null, null))
         );
         CreateBookingStepRequest tamperedInsurance = new CreateBookingStepRequest(
                 BookingType.INSURANCE,
@@ -939,20 +1042,15 @@ class CompositeOrderServiceTest {
         assertEquals(BookingStatus.CANCELLED, afterHotelCancel.bookingSteps().get(1).status());
         assertEquals("Отменено пользователем", afterHotelCancel.bookingSteps().get(1).cancellationReason());
         assertEquals("Услуга отменена пользователем.", afterHotelCancel.bookingSteps().get(1).userMessage());
-        assertEquals(new BigDecimal("12000.00"), afterHotelCancel.basePrice());
-
-        // 2. Cancel PENDING transfer step -> must explicitly become CANCELLED
-        OrderResponse afterTransferCancel = service.cancelStep(orderId, pendingTransferStepId);
-        assertEquals(BookingStatus.CANCELLED, afterTransferCancel.bookingSteps().get(2).status());
-        assertEquals("Отменено пользователем", afterTransferCancel.bookingSteps().get(2).cancellationReason());
-        assertEquals(new BigDecimal("10000.00"), afterTransferCancel.basePrice());
+        assertEquals(new BigDecimal("10000.00"), afterHotelCancel.basePrice());
+        assertEquals(BookingStatus.CANCELLED, transfer.getStatus());
 
         long manualCancelOps = order.getOperationHistory().stream()
                 .filter(h -> "MANUAL_CANCEL".equals(h.getOperationType()) && "CANCELLED".equals(h.getStatus()))
                 .count();
         assertEquals(2, manualCancelOps);
         verify(compensator, never()).compensateSingleStep(any(), any(), any(), any());
-        verify(sagaLock, times(2)).executeWithLock(eq(orderId), any(java.util.function.Supplier.class));
+        verify(sagaLock, times(1)).executeWithLock(eq(orderId), any(java.util.function.Supplier.class));
     }
 
     @Test
@@ -974,7 +1072,7 @@ class CompositeOrderServiceTest {
                 new BigDecimal("6000.00"),
                 "2026-12-10",
                 "2026-12-15",
-                List.of(new HotelRoomRequest("Стандарт", "Базовый", new BigDecimal("6000.00")))
+                List.of(new HotelRoomRequest(UUID.randomUUID(), null, "Стандарт", "Базовый", null, new BigDecimal("6000.00"), 1, null, null))
         ));
         service.cancelStep(orderId, hotelStepId);
         service.startOrderAsync(orderId);
@@ -1021,7 +1119,8 @@ class CompositeOrderServiceTest {
     }
 
     @org.junit.jupiter.params.ParameterizedTest
-    @org.junit.jupiter.params.provider.EnumSource(BookingStatus.class)
+    @org.junit.jupiter.params.provider.EnumSource(value = BookingStatus.class,
+            names = {"PENDING", "FAILED", "CANCELLED", "PROCESSING", "CANCELLING"})
     void shouldValidateDependentTransferBeforeHotelReplacement(BookingStatus transferStatus) {
         UUID orderId = UUID.randomUUID();
         UUID stepId = UUID.randomUUID();
@@ -1070,7 +1169,31 @@ class CompositeOrderServiceTest {
                 1,
                 "2026-12-10",
                 "2026-12-15",
-                List.of(new HotelRoomRequest("Стандарт", "Базовый", price))
+                List.of(new HotelRoomRequest(UUID.randomUUID(), null, "Стандарт", "Базовый", null, price, 1, null, null))
         );
+    }
+
+    @Test
+    void transferReplacementUsesNewUserTimes() {
+        UUID orderId = UUID.randomUUID(), stepId = UUID.randomUUID();
+        UUID replacementVehicleId = UUID.randomUUID();
+        var order = CompositeOrder.create();
+        order.addBookingStep(BookingType.HOTEL, UUID.randomUUID()).retainHotelAddress("Exact street, 42");
+        var catalog = mock(com.tamada.travel.orchestrator.client.SupplierCatalogClient.class);
+        when(catalog.transferRouteType(replacementVehicleId)).thenReturn("ROUND_TRIP");
+        service.setTransferDetailsService(new TransferDetailsService(catalog));
+        var transfer = order.addBookingStep(BookingType.TRANSFER, UUID.randomUUID());
+        org.springframework.test.util.ReflectionTestUtils.setField(transfer, "id", stepId);
+        transfer.setTransferDetails("Old street", "2026-12-12T20:00:00Z", null, "ONE_WAY");
+        when(repository.findById(orderId)).thenReturn(Optional.of(order));
+        when(repository.save(any())).thenAnswer(i -> i.getArgument(0));
+        service.replaceStep(orderId, stepId, new CreateBookingStepRequest(
+                BookingType.TRANSFER, replacementVehicleId, BigDecimal.TEN, null,
+                null, null, null, null, null, null, null, null,
+                "Untrusted street", "2026-12-12T23:50:00+03:00", "2026-12-15T10:00:00+03:00", "ONE_WAY"));
+        assertEquals("2026-12-12T23:50:00+03:00", transfer.getOutboundTime());
+        assertEquals("2026-12-15T10:00:00+03:00", transfer.getReturnTime());
+        assertEquals("ROUND_TRIP", transfer.getTransferRouteType());
+        assertEquals("Exact street, 42", transfer.getDestinationAddress());
     }
 }

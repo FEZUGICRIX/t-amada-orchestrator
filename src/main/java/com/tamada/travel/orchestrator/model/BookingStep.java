@@ -60,6 +60,8 @@ public class BookingStep {
     @CollectionTable(name = "booking_step_external_ids", joinColumns = @JoinColumn(name = "step_id"))
     @Column(name = "external_id", nullable = false)
     @OrderColumn(name = "position")
+    // Hibernate replaces persistent collections with managed wrappers.
+    @SuppressWarnings("FieldMayBeFinal")
     private List<String> externalIds = new ArrayList<>();
 
     public List<String> getExternalIds() {
@@ -73,7 +75,6 @@ public class BookingStep {
         ids.stream().map(UUID::toString).distinct().forEach(externalIds::add);
         if (externalId != null && !externalIds.contains(externalId)) externalIds.add(0, externalId);
     }
-
 
     @Column(name = "price", nullable = false, precision = 12, scale = 2)
     private BigDecimal price = BigDecimal.ZERO.setScale(2, RoundingMode.HALF_UP);
@@ -97,6 +98,18 @@ public class BookingStep {
     @Column(name = "duration_days")
     private Integer durationDays;
 
+    @Column(name = "destination_address", columnDefinition = "TEXT")
+    private String destinationAddress;
+
+    @Column(name = "outbound_time", columnDefinition = "TEXT")
+    private String outboundTime;
+
+    @Column(name = "return_time", columnDefinition = "TEXT")
+    private String returnTime;
+
+    @Column(name = "transfer_route_type", columnDefinition = "TEXT")
+    private String transferRouteType;
+
     @Column(name = "proposed_price", precision = 12, scale = 2)
     private BigDecimal proposedPrice;
 
@@ -105,6 +118,8 @@ public class BookingStep {
 
     @OneToMany(mappedBy = "bookingStep", cascade = CascadeType.ALL, orphanRemoval = true)
     @OrderBy("createdAt ASC, id ASC")
+    // JPA persistent fields must remain non-final.
+    @SuppressWarnings("FieldMayBeFinal")
     private List<HotelRoom> rooms = new ArrayList<>();
 
     @Column(name = "error_code")
@@ -173,10 +188,29 @@ public class BookingStep {
     }
 
     public void setFlightDirection(FlightDirection flightDirection) {
-        if ((type == BookingType.FLIGHT) != (flightDirection != null)) {
+        if ((type == BookingType.FLIGHT) == (flightDirection == null)) {
             throw new InvalidBookingDataException("Flight direction is required only for FLIGHT booking step");
         }
         this.flightDirection = flightDirection;
+    }
+
+    public void setTransferDetails(String destinationAddress, String outboundTime,
+                                   String returnTime, String transferRouteType) {
+        if (this.type != BookingType.TRANSFER) {
+            throw new InvalidBookingDataException("Transfer details are only supported for TRANSFER steps");
+        }
+        this.destinationAddress = destinationAddress;
+        this.outboundTime = outboundTime;
+        this.returnTime = returnTime;
+        this.transferRouteType = transferRouteType;
+    }
+
+    /** Retain the catalog address even when a confirmed hotel disappears from availability search. */
+    public void retainHotelAddress(String address) {
+        if (type != BookingType.HOTEL || address == null || address.isBlank()) {
+            throw new InvalidBookingDataException("A catalog address is required for HOTEL");
+        }
+        this.destinationAddress = address;
     }
 
     public void setFlightDates(String departureDate, String arrivalDate) {
@@ -472,6 +506,7 @@ public class BookingStep {
             throw new InvalidBookingDataException("Step price must not be negative");
         }
         this.resourceId = newResourceId;
+        if (type == BookingType.HOTEL) this.destinationAddress = null;
         this.idempotencyEpoch++;
         this.price = newPrice != null
                 ? newPrice.setScale(2, RoundingMode.HALF_UP)

@@ -76,8 +76,33 @@ public record CreateBookingStepRequest(
         Integer durationDays,
 
         @Schema(description = "Направление рейса (только для FLIGHT); по умолчанию OUTBOUND", example = "OUTBOUND")
-        FlightDirection flightDirection
+        FlightDirection flightDirection,
+        @Schema(description = "Точный адрес отеля; определяется оркестратором по каталогу")
+        String destinationAddress,
+        @Schema(description = "Время подачи трансфера, ISO 8601 с часовым поясом", example = "2026-12-12T23:50:00+03:00")
+        String outboundTime,
+        @Schema(description = "Время обратного трансфера; обязательно для ROUND_TRIP")
+        String returnTime,
+        @Schema(description = "Тип поездки из каталога выбранного транспорта", allowableValues = {"ONE_WAY", "ROUND_TRIP"})
+        String transferRouteType
 ) {
+    public CreateBookingStepRequest(
+            BookingType type,
+            UUID resourceId,
+            BigDecimal price,
+            Integer roomsCount,
+            String checkIn,
+            String checkOut,
+            List<HotelRoomRequest> rooms,
+            String departureDate,
+            String arrivalDate,
+            String insurancePlan,
+            Integer durationDays,
+            FlightDirection flightDirection
+    ) {
+        this(type, resourceId, price, roomsCount, checkIn, checkOut, rooms, departureDate, arrivalDate, insurancePlan, durationDays, flightDirection, null, null, null, null);
+    }
+
     public CreateBookingStepRequest {
         if (type == BookingType.FLIGHT && flightDirection == null) {
             flightDirection = FlightDirection.OUTBOUND;

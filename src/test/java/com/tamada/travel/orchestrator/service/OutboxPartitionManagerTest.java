@@ -223,4 +223,23 @@ class OutboxPartitionManagerTest {
                 OutboxPartitionManager.ADVISORY_LOCK_KEY);
     }
 
+    @Test
+    void shouldPreserveMaintenanceFailureWhenUnlockAlsoFails() throws Exception {
+        stubDatabaseProduct("PostgreSQL");
+        when(jdbcTemplate.queryForObject("SELECT pg_try_advisory_lock(?)", Boolean.class,
+                OutboxPartitionManager.ADVISORY_LOCK_KEY)).thenReturn(true);
+        when(jdbcTemplate.queryForObject("SELECT pg_advisory_unlock(?)", Boolean.class,
+                OutboxPartitionManager.ADVISORY_LOCK_KEY)).thenReturn(false);
+        var failure = new IllegalArgumentException("maintenance failed");
+        when(jdbcTemplate.queryForList(anyString(), eq(String.class), eq("outbox_messages")))
+                .thenThrow(failure);
+        var manager = new OutboxPartitionManager(jdbcTemplate, dropProperties, FIXED_CLOCK);
+
+        var thrown = org.junit.jupiter.api.Assertions.assertThrows(
+                IllegalArgumentException.class, manager::maintainPartitions);
+        org.junit.jupiter.api.Assertions.assertSame(failure, thrown);
+        org.junit.jupiter.api.Assertions.assertEquals(1, thrown.getSuppressed().length);
+        verify(connection).abort(any());
+    }
+
 }

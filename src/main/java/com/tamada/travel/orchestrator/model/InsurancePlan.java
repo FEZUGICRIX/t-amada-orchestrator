@@ -1,5 +1,6 @@
 package com.tamada.travel.orchestrator.model;
 
+import lombok.Getter;
 import com.tamada.travel.orchestrator.exception.InvalidBookingDataException;
 
 import java.math.BigDecimal;
@@ -13,14 +14,11 @@ public enum InsurancePlan {
     BASIC(new BigDecimal("75.00")),
     EXTENDED(new BigDecimal("90.00"));
 
+    @Getter
     private final BigDecimal dailyRate;
 
     InsurancePlan(BigDecimal dailyRate) {
         this.dailyRate = dailyRate.setScale(2, RoundingMode.HALF_UP);
-    }
-
-    public BigDecimal getDailyRate() {
-        return dailyRate;
     }
 
     /**

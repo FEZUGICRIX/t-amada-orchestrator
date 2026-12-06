@@ -42,11 +42,11 @@ public class CompositeOrder {
 
     @CreatedDate
     @Column(nullable = false, updatable = false)
-    private Instant createdAt = Instant.now();
+    private Instant createdAt;
 
     @LastModifiedDate
     @Column(nullable = false)
-    private Instant updatedAt = Instant.now();
+    private Instant updatedAt;
 
     @OneToMany(mappedBy = "compositeOrder", cascade = CascadeType.ALL, orphanRemoval = true)
     @OrderBy("createdAt ASC, id ASC")
@@ -538,6 +538,7 @@ public class CompositeOrder {
 
         return bookingSteps.stream()
                 .filter(step -> step.getStatus() == BookingStatus.PENDING)
+                .sorted(java.util.Comparator.comparing(step -> step.getType() == BookingType.TRANSFER))
                 .findFirst()
                 .map(step -> {
                     step.startProcessing();

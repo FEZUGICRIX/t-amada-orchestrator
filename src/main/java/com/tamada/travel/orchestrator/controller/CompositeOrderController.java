@@ -159,6 +159,8 @@ public class CompositeOrderController {
             @Parameter(description = "Автоматически запустить бронирование заказа при подписке, если статус заказа NEW")
             @RequestParam(required = false, defaultValue = "false") boolean start,
             @Parameter(description = "Идентификатор последнего полученного SSE-события для докачки пропущенных событий при переподключении")
+            // Standard SSE reconnect header (WHATWG Server-sent events).
+            @SuppressWarnings("UastIncorrectHttpHeaderInspection")
             @RequestHeader(value = "Last-Event-ID", required = false) String lastEventId) {
         return service.subscribeToOrderEvents(id, start, lastEventId);
     }

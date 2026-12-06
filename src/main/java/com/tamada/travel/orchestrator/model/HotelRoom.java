@@ -34,7 +34,7 @@ public class HotelRoom {
     @Column(name = "room_id")
     private UUID roomId;
 
-    @Column(name = "variant_id", length = 255)
+    @Column(name = "variant_id")
     private String variantId;
 
     @Column(nullable = false)

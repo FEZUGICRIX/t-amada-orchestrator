@@ -100,9 +100,6 @@ public class StepExecutor {
 
             if (explicitPriceChanged || priceDiffers) {
                 BigDecimal resolvedNewPrice = actualPrice != null ? actualPrice : expectedPrice;
-                if (resolvedNewPrice == null) {
-                    throw new IllegalStateException("Price change detected without new price from supplier");
-                }
                 inTransaction(() -> {
                     BookingStep step = findBookingStep(orderId, bookingReference);
                     String externalId = response.id() != null ? response.id().toString() : null;
@@ -169,6 +166,17 @@ public class StepExecutor {
         return inTransaction(() -> {
             CompositeOrder order = findOrder(orderId);
             BookingStep step = order.findBookingStep(bookingReference).orElseThrow(() -> new InvalidStateTransitionException("Booking step not found: " + bookingReference));
+            if (step.getType() == BookingType.TRANSFER) {
+                var hotel = com.tamada.travel.orchestrator.service.TransferDetailsService.requireHotel(order);
+                if (hotel.getStatus() != com.tamada.travel.orchestrator.model.BookingStatus.CONFIRMED) {
+                    throw new InvalidStateTransitionException("TRANSFER requires a confirmed HOTEL before supplier dispatch");
+                }
+                com.tamada.travel.orchestrator.service.TransferDetailsService.validateTimes(
+                        step.getOutboundTime(), step.getReturnTime(), step.getTransferRouteType());
+                if (step.getDestinationAddress() == null || step.getDestinationAddress().isBlank()) {
+                    throw new InvalidStateTransitionException("TRANSFER requires the selected hotel address");
+                }
+            }
             int idempotencyEpoch = step.getIdempotencyEpoch();
             BigDecimal price = (step.getPrice() != null && step.getPrice().compareTo(BigDecimal.ZERO) > 0)
                     ? step.getPrice()
@@ -225,7 +233,11 @@ public class StepExecutor {
                     insurancePlan,
                     durationDays,
                     rooms,
-                    contact
+                    contact,
+                    step.getDestinationAddress(),
+                    step.getOutboundTime(),
+                    step.getReturnTime(),
+                    step.getTransferRouteType()
             );
             String idempotencyKey = OutgoingIdempotencyKeys.forBooking(bookingReference, resourceId, idempotencyEpoch);
             return new BookingInvocation(request, idempotencyKey);

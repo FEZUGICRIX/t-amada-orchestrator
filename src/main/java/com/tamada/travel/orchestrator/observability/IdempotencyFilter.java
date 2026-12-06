@@ -1,5 +1,6 @@
 package com.tamada.travel.orchestrator.observability;
 
+import org.jspecify.annotations.NullMarked;
 import com.tamada.travel.orchestrator.exception.PayloadTooLargeException;
 import com.tamada.travel.orchestrator.exception.ProblemDetailFactory;
 import com.tamada.travel.orchestrator.service.idempotency.IdempotencyAcquisition;
@@ -12,6 +13,7 @@ import jakarta.servlet.http.HttpServletRequest;
 import jakarta.servlet.http.HttpServletRequestWrapper;
 import jakarta.servlet.http.HttpServletResponse;
 import lombok.extern.slf4j.Slf4j;
+import lombok.Getter;
 import org.jspecify.annotations.Nullable;
 import org.springframework.core.Ordered;
 import org.springframework.core.annotation.Order;
@@ -44,9 +46,14 @@ import java.util.Set;
 @Component
 @Order(Ordered.HIGHEST_PRECEDENCE + 20)
 @Slf4j
+@NullMarked
 public class IdempotencyFilter extends OncePerRequestFilter {
 
+    // IETF Idempotency-Key header; not present in the IDE built-in header registry.
+    @SuppressWarnings("UastIncorrectHttpHeaderInspection")
     public static final String HEADER_IDEMPOTENCY_KEY = "Idempotency-Key";
+    // Application-specific response header, intentionally outside the standard registry.
+    @SuppressWarnings("UastIncorrectHttpHeaderInspection")
     public static final String HEADER_IDEMPOTENT_REPLAYED = "Idempotent-Replayed";
     private static final int MAX_KEY_LENGTH = 128;
     private static final Set<String> MUTATING_METHODS = Set.of("POST", "PUT", "PATCH");
@@ -172,6 +179,7 @@ public class IdempotencyFilter extends OncePerRequestFilter {
 
     private static class CachedBodyHttpServletRequest extends HttpServletRequestWrapper {
         private static final int MAX_BODY_SIZE = 2 * 1024 * 1024; // 2 MB
+        @Getter
         private final byte[] cachedBody;
 
         public CachedBodyHttpServletRequest(HttpServletRequest request) throws IOException {
@@ -198,10 +206,6 @@ public class IdempotencyFilter extends OncePerRequestFilter {
                 }
             }
             this.cachedBody = baos.toByteArray();
-        }
-
-        public byte[] getCachedBody() {
-            return cachedBody;
         }
 
         @Override

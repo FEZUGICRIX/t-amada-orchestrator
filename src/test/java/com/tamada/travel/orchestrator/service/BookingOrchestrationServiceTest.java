@@ -229,6 +229,8 @@ class BookingOrchestrationServiceTest {
                 BookingType.INSURANCE,
                 BookingType.TRANSFER
         );
+        order.getBookingSteps().stream().filter(step -> step.getType() == BookingType.TRANSFER)
+                .forEach(step -> step.setTransferDetails("Hotel address", "2026-12-10T10:00:00+03:00", null, "ONE_WAY"));
         order.getBookingSteps().forEach(this::stubSuccessfulBooking);
 
         service.orchestrate(orderId);

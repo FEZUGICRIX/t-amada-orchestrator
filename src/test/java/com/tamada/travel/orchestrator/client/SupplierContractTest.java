@@ -22,10 +22,12 @@ class SupplierContractTest {
         server.start();
         try {
             UUID resource = UUID.randomUUID(), reference = UUID.randomUUID(), external = UUID.randomUUID();
+            UUID roomId = UUID.randomUUID();
             String base = "\"resourceId\":\"" + resource + "\",\"bookingReference\":\"" + reference + "\"";
             String fields = switch(type) {
                 case FLIGHT -> ",\"adultsCount\":1,\"childrenCount\":0,\"infantsCount\":0,\"flightClass\":\"ECONOMY\"";
-                case HOTEL -> ",\"roomsCount\":2,\"checkIn\":\"2026-12-10\",\"checkOut\":\"2026-12-15\"";
+                case HOTEL -> ",\"rooms\":[{\"roomId\":\"" + roomId + "\",\"quantity\":2}],\"checkIn\":\"2026-12-10\",\"checkOut\":\"2026-12-15\"";
+                case TRANSFER -> ",\"destinationAddress\":\"Exact street, 42\",\"outboundTime\":\"2026-12-12T23:50:00+03:00\"";
                 default -> "";
             };
             server.stubFor(post(urlEqualTo("/book")).atPriority(10).willReturn(aResponse().withStatus(400)));
@@ -33,9 +35,10 @@ class SupplierContractTest {
                     .withRequestBody(equalToJson("{" + base + fields + "}", false, false))
                     .willReturn(okJson("{\"id\":\"" + external + "\",\"bookingReference\":\"" + reference + "\",\"status\":\"CONFIRMED\"}")));
             BookingRequest request = new BookingRequest(resource, reference, BigDecimal.TEN, "RUB", 1, 1, 0, 0,
-                    "2026-12-10", "2026-12-15", List.of(new BookingRequest.RoomDetail(
-                    UUID.randomUUID(), UUID.randomUUID(), "variant", "Deluxe", "Flex", "BB", BigDecimal.TEN, 2, null, null)),
-                    new BookingRequest.CustomerContactDetail("phone", "email"));
+                    "2026-12-10", "2026-12-15", null, null, null, null, List.of(new BookingRequest.RoomDetail(
+                    UUID.randomUUID(), roomId, null, "Deluxe", "Flex", "BB", BigDecimal.TEN, 2, null, null)),
+                    new BookingRequest.CustomerContactDetail("phone", "email"),
+                    "Exact street, 42", "2026-12-12T23:50:00+03:00", null, "ONE_WAY");
             RestBookingClient client = new RestBookingClient(type, RestClient.builder().requestFactory(new org.springframework.http.client.SimpleClientHttpRequestFactory()), URI.create(server.baseUrl()), "/book", "/cancel");
             assertEquals(external, client.book(request).id());
             var rejected = java.net.http.HttpClient.newBuilder().version(java.net.http.HttpClient.Version.HTTP_1_1).build().send(

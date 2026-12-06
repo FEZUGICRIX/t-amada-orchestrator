@@ -42,8 +42,9 @@ class RestBookingClientTest {
 
     private static BookingRequest validRequest(UUID resourceId, UUID bookingReference) {
         return new BookingRequest(resourceId, bookingReference, null, null, 1, 1, 0, 0,
-                "2026-12-10", "2026-12-15", List.of(new BookingRequest.RoomDetail(
-                UUID.randomUUID(), "Standard", "Flex", BigDecimal.TEN, "stay")), null);
+                "2026-12-10", "2026-12-15", null, null, null, null, List.of(new BookingRequest.RoomDetail(
+                UUID.randomUUID(), UUID.randomUUID(), null, "Standard", "Flex", null, BigDecimal.TEN, 1, null, "stay")), null,
+                "Exact street, 42", "2026-12-12T23:50:00+03:00", null, "ONE_WAY");
     }
 
     @Test
@@ -689,8 +690,10 @@ class RestBookingClientTest {
                 .andExpect(jsonPath("$.bookingReference").value(bookingReference.toString()))
                 .andExpect(jsonPath("$.checkIn").value("2026-12-10"))
                 .andExpect(jsonPath("$.checkOut").value("2026-12-15"))
-                .andExpect(jsonPath("$.rooms").doesNotExist())
-                .andExpect(jsonPath("$.roomsCount").value(2))
+                .andExpect(jsonPath("$.rooms[0].roomId").value(roomId.toString()))
+                .andExpect(jsonPath("$.rooms[0].quantity").value(2))
+                .andExpect(jsonPath("$.rooms[0].mealType").doesNotExist())
+                .andExpect(jsonPath("$.roomsCount").doesNotExist())
                 .andRespond(withSuccess(
                         """
                                 {

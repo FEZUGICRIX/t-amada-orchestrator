@@ -27,8 +27,33 @@ public record BookingRequest(
         String insurancePlan,
         Integer durationDays,
         List<RoomDetail> rooms,
-        CustomerContactDetail customerContact
+        CustomerContactDetail customerContact,
+        String destinationAddress,
+        String outboundTime,
+        String returnTime,
+        String transferRouteType
 ) {
+    public BookingRequest(
+            UUID resourceId,
+            UUID bookingReference,
+            BigDecimal price,
+            String currency,
+            Integer seatsCount,
+            Integer adultsCount,
+            Integer childrenCount,
+            Integer infantsCount,
+            String checkIn,
+            String checkOut,
+            String departureDate,
+            String arrivalDate,
+            String insurancePlan,
+            Integer durationDays,
+            List<RoomDetail> rooms,
+            CustomerContactDetail customerContact
+    ) {
+        this(resourceId, bookingReference, price, currency, seatsCount, adultsCount, childrenCount, infantsCount, checkIn, checkOut, departureDate, arrivalDate, insurancePlan, durationDays, rooms, customerContact, null, null, null, null);
+    }
+
     public BookingRequest(UUID resourceId, UUID bookingReference) {
         this(resourceId, bookingReference, null, null, null, null, null, null, null, null, null, null, null, null, null, null);
     }

@@ -2,6 +2,7 @@ package com.tamada.travel.orchestrator.config;
 
 import org.springframework.boot.context.properties.ConfigurationProperties;
 import org.springframework.boot.context.properties.bind.DefaultValue;
+import org.springframework.boot.context.properties.bind.ConstructorBinding;
 import org.springframework.validation.annotation.Validated;
 
 import java.net.URI;
@@ -39,6 +40,7 @@ public record BookingServicesProperties(
             @DefaultValue("2s") Duration maxDelay,
             @DefaultValue("false") boolean jitterEnabled
     ) {
+        @ConstructorBinding
         public RetryProperties {
             if (maxAttempts < 1) {
                 maxAttempts = 1;

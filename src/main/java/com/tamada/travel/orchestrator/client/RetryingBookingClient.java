@@ -1,5 +1,7 @@
 package com.tamada.travel.orchestrator.client;
 
+import lombok.Getter;
+import lombok.extern.slf4j.Slf4j;
 import com.tamada.travel.orchestrator.client.dto.BookingRequest;
 import com.tamada.travel.orchestrator.client.dto.BookingResponse;
 import com.tamada.travel.orchestrator.client.dto.CancelBookingRequest;
@@ -7,8 +9,6 @@ import com.tamada.travel.orchestrator.client.dto.CancelBookingResponse;
 import com.tamada.travel.orchestrator.config.BookingServicesProperties;
 import com.tamada.travel.orchestrator.exception.ExternalBookingException;
 import com.tamada.travel.orchestrator.model.BookingType;
-import org.slf4j.Logger;
-import org.slf4j.LoggerFactory;
 
 import java.time.Duration;
 import java.util.Objects;
@@ -18,13 +18,14 @@ import java.util.function.Supplier;
  * Декоратор {@link BookingClient}, обеспечивающий отказоустойчивые повторные попытки (Retry)
  * с настраиваемой экспоненциальной задержкой (Exponential Backoff) и случайным разбросом (Jitter).
  */
+@Slf4j
 public class RetryingBookingClient implements BookingClient {
 
-    private static final Logger log = LoggerFactory.getLogger(RetryingBookingClient.class);
-
+    @Getter
     private final BookingClient delegate;
     private final BookingServicesProperties.RetryProperties retryProperties;
     private final Sleeper sleeper;
+    @Getter
     private final JitterStrategy jitterStrategy;
     private final com.tamada.travel.orchestrator.observability.SagaMetrics metrics;
 
@@ -102,14 +103,6 @@ public class RetryingBookingClient implements BookingClient {
         return executeWithRetry("cancel", () -> idempotencyKey != null
                 ? delegate.cancel(request, idempotencyKey)
                 : delegate.cancel(request));
-    }
-
-    public JitterStrategy getJitterStrategy() {
-        return jitterStrategy;
-    }
-
-    public BookingClient getDelegate() {
-        return delegate;
     }
 
     private <T> T executeWithRetry(String operation, Supplier<T> action) {

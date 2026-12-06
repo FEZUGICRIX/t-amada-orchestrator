@@ -96,10 +96,21 @@ public class OutboxPartitionManager {
             log.debug("Another instance holds outbox partition maintenance advisory lock, skipping");
             return;
         }
-        try {
+        try (AdvisoryLockSession ignored = new AdvisoryLockSession(connection)) {
             ensureFuturePartitions();
             cleanupExpiredPartitions();
-        } finally {
+        }
+    }
+
+    private final class AdvisoryLockSession implements AutoCloseable {
+        private final Connection connection;
+
+        private AdvisoryLockSession(Connection connection) {
+            this.connection = connection;
+        }
+
+        @Override
+        public void close() {
             try {
                 Boolean unlocked = jdbcTemplate.queryForObject(
                         "SELECT pg_advisory_unlock(?)", Boolean.class, ADVISORY_LOCK_KEY);
@@ -107,15 +118,20 @@ public class OutboxPartitionManager {
                     throw new IllegalStateException("Session did not release partition advisory lock");
                 }
             } catch (Exception ex) {
-                // Do not return a pooled session carrying an advisory lock.
-                connection.abort(Runnable::run);
+                try {
+                    // Never return a pooled session carrying an advisory lock.
+                    connection.abort(Runnable::run);
+                } catch (SQLException abortFailure) {
+                    ex.addSuppressed(abortFailure);
+                }
                 throw new IllegalStateException("Failed to release outbox partition advisory lock", ex);
             }
         }
     }
 
     private void inBoundedTransaction(Runnable action) {
-        DataSource dataSource = jdbcTemplate.getDataSource();
+        DataSource dataSource = java.util.Objects.requireNonNull(
+                jdbcTemplate.getDataSource(), "Partition DDL requires a data source");
         ConnectionHolder holder = (ConnectionHolder) TransactionSynchronizationManager.getResource(dataSource);
         if (holder == null) {
             throw new IllegalStateException("Partition DDL requires the maintenance session");

@@ -30,6 +30,8 @@ public record OutboxPartitionProperties(
         ARCHIVE
     }
 
+    // Direct Java callers can supply raw values before Bean Validation runs.
+    @SuppressWarnings("ConstantValue")
     public OutboxPartitionProperties {
         if (precreateDays < 1) {
             precreateDays = 7;
@@ -50,4 +52,5 @@ public record OutboxPartitionProperties(
             initialDelay = Duration.ofSeconds(30);
         }
     }
+
 }

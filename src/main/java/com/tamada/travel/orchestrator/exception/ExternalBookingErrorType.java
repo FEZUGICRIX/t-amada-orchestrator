@@ -1,5 +1,7 @@
 package com.tamada.travel.orchestrator.exception;
 
+import lombok.Getter;
+
 public enum ExternalBookingErrorType {
     VALIDATION_ERROR(false),
     NOT_FOUND(false),
@@ -7,13 +9,11 @@ public enum ExternalBookingErrorType {
     SYSTEM_FAILURE(true),
     UNKNOWN(false);
 
+    @Getter
     private final boolean retryable;
 
     ExternalBookingErrorType(boolean retryable) {
         this.retryable = retryable;
     }
 
-    public boolean isRetryable() {
-        return retryable;
-    }
 }

@@ -166,7 +166,7 @@ class ParallelSagaExecutionIntegrationTest {
     }
 
     @Test
-    void shouldAttachErrorToActualFailedStepIdWhenTransferFailsInParallelBatch() {
+    void shouldAttachErrorToTransferAfterHotelConfirmation() {
         UUID flightResource = UUID.randomUUID();
         UUID hotelResource = UUID.randomUUID();
         UUID insuranceResource = UUID.randomUUID();
@@ -233,7 +233,7 @@ class ParallelSagaExecutionIntegrationTest {
     }
 
     @Test
-    void shouldPreserveConfirmedGroundStepsAndAttachErrorToFailedHotelStepId() {
+    void shouldKeepTransferPendingAndAttachErrorToFailedHotelStepId() {
         orchestrationService.setPartialCompensationEnabled(true);
 
         UUID flightResource = UUID.randomUUID();
@@ -264,7 +264,7 @@ class ParallelSagaExecutionIntegrationTest {
         expectBookSuccess(BookingType.FLIGHT, flightResource, flightStepId, flightExtId);
         expectBookError(BookingType.HOTEL, HttpStatus.CONFLICT, "No rooms available");
         expectBookSuccess(BookingType.INSURANCE, insuranceResource, insuranceStepId, insuranceExtId);
-        expectBookSuccess(BookingType.TRANSFER, transferResource, transferStepId, transferExtId);
+
 
         CompositeOrder result = orchestrationService.orchestrate(orderId);
 
@@ -275,7 +275,7 @@ class ParallelSagaExecutionIntegrationTest {
 
         assertEquals(BookingStatus.CONFIRMED, flightStep.getStatus());
         assertEquals(BookingStatus.CONFIRMED, insuranceStep.getStatus());
-        assertEquals(BookingStatus.CONFIRMED, transferStep.getStatus());
+        assertEquals(BookingStatus.PENDING, transferStep.getStatus());
         assertNull(insuranceStep.getErrorCode());
         assertNull(transferStep.getErrorCode());
 
@@ -289,7 +289,7 @@ class ParallelSagaExecutionIntegrationTest {
     }
 
     @Test
-    void shouldAttachDistinctErrorsToEachFailedStepIdWhenMultipleParallelStepsFail() {
+    void shouldKeepTransferPendingWhenHotelFailsInParallelBatch() {
         UUID flightResource = UUID.randomUUID();
         UUID hotelResource = UUID.randomUUID();
         UUID insuranceResource = UUID.randomUUID();
@@ -317,7 +317,7 @@ class ParallelSagaExecutionIntegrationTest {
         expectBookSuccess(BookingType.FLIGHT, flightResource, flightStepId, flightExtId);
         expectBookError(BookingType.HOTEL, HttpStatus.CONFLICT, "No rooms available");
         expectBookSuccess(BookingType.INSURANCE, insuranceResource, insuranceStepId, insuranceExtId);
-        expectBookError(BookingType.TRANSFER, HttpStatus.BAD_REQUEST, "Invalid route");
+
 
         expectCancelSuccess(BookingType.INSURANCE, insuranceExtId);
         expectCancelSuccess(BookingType.FLIGHT, flightExtId);
@@ -330,9 +330,9 @@ class ParallelSagaExecutionIntegrationTest {
         assertEquals("RESOURCE_UNAVAILABLE", hotelStep.getErrorCode());
         assertTrue(hotelStep.getErrorDetails().contains("/api/v1/hotel/book"));
 
-        assertEquals(BookingStatus.FAILED, transferStep.getStatus());
-        assertEquals("VALIDATION_ERROR", transferStep.getErrorCode());
-        assertTrue(transferStep.getErrorDetails().contains("/api/v1/transfer/book"));
+        assertEquals(BookingStatus.PENDING, transferStep.getStatus());
+        assertNull(transferStep.getErrorCode());
+        assertNull(transferStep.getErrorDetails());
 
         assertEquals(BookingStatus.CANCELLED, insuranceStep.getStatus());
         assertEquals(BookingStatus.CANCELLED, flightStep.getStatus());
@@ -340,11 +340,10 @@ class ParallelSagaExecutionIntegrationTest {
         var failedHistory = result.getOperationHistory().stream()
                 .filter(h -> "BOOK".equals(h.getOperationType()) && "FAILED".equals(h.getStatus()))
                 .toList();
-        assertEquals(2, failedHistory.size());
+        assertEquals(1, failedHistory.size());
         assertTrue(failedHistory.stream().anyMatch(h -> hotelStepId.equals(h.getBookingStep().getId())
                 && "RESOURCE_UNAVAILABLE".equals(h.getErrorCode())));
-        assertTrue(failedHistory.stream().anyMatch(h -> transferStepId.equals(h.getBookingStep().getId())
-                && "VALIDATION_ERROR".equals(h.getErrorCode())));
+
 
         verifyServices();
     }
@@ -357,6 +356,12 @@ class ParallelSagaExecutionIntegrationTest {
         ExternalServiceMock mock = services.get(type);
         mock.server.expect(ExpectedCount.once(), requestTo(mock.baseUrl + "/api/v1/" + type.name().toLowerCase() + "/book"))
                 .andExpect(method(HttpMethod.POST))
+                .andExpect(request -> {
+                    if (type == BookingType.TRANSFER) {
+                        assertTrue(storedOrder.getBookingSteps().stream().anyMatch(step ->
+                                step.getType() == BookingType.HOTEL && step.getStatus() == BookingStatus.CONFIRMED));
+                    }
+                })
                 .andRespond(withSuccess(
                         """
                         {

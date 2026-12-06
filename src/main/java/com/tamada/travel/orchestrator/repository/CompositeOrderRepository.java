@@ -1,5 +1,6 @@
 package com.tamada.travel.orchestrator.repository;
 
+import org.jspecify.annotations.NullMarked;
 import com.tamada.travel.orchestrator.model.CompositeOrder;
 import com.tamada.travel.orchestrator.model.OrderStatus;
 import org.springframework.data.domain.Page;
@@ -14,6 +15,7 @@ import java.util.List;
 import java.util.Optional;
 import java.util.UUID;
 
+@NullMarked
 public interface CompositeOrderRepository
         extends JpaRepository<CompositeOrder, UUID> {
 

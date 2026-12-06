@@ -2,7 +2,6 @@ package com.tamada.travel.orchestrator.service;
 
 import com.tamada.travel.orchestrator.dto.CreateBookingStepRequest;
 import com.tamada.travel.orchestrator.dto.CreateOrderRequest;
-import com.tamada.travel.orchestrator.dto.HotelRoomRequest;
 import com.tamada.travel.orchestrator.model.BookingType;
 import com.tamada.travel.orchestrator.model.CompositeOrder;
 import com.tamada.travel.orchestrator.service.validation.OrderValidator;
@@ -56,7 +55,10 @@ final class OrderRequestAssembler {
         if (booking.type() == BookingType.FLIGHT) {
             step.setFlightDates(booking.departureDate(), booking.arrivalDate());
             step.setFlightDirection(booking.flightDirection());
-        } else if (booking.type() == BookingType.INSURANCE && insurance != null) {
+        } else if (booking.type() == BookingType.TRANSFER) {
+            step.setTransferDetails(booking.destinationAddress(), booking.outboundTime(),
+                    booking.returnTime(), booking.transferRouteType());
+        } else if (booking.type() == BookingType.INSURANCE) {
             step.setInsuranceDetails(insurance.plan(), insurance.durationDays());
         } else if (booking.type() == BookingType.HOTEL) {
             step.setStayDates(booking.checkIn(), booking.checkOut());

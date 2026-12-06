@@ -100,7 +100,7 @@ public class SagaWatchdogService {
             List<CompositeOrder> stuckOrders = afterId == null
                     ? repository.findByStatusAndUpdatedAtBeforeOrderByUpdatedAtAsc(status, cutoff, pageable)
                     : repository.findStuckOrdersAfter(status, cutoff, afterUpdatedAt, afterId, pageable);
-            if (stuckOrders == null || stuckOrders.isEmpty()) {
+            if (stuckOrders.isEmpty()) {
                 break;
             }
 

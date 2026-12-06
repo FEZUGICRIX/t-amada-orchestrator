@@ -107,9 +107,7 @@ public class OrderValidator {
         }
         if (target.getType() == BookingType.HOTEL && steps.stream().anyMatch(s ->
                 s.getType() == BookingType.TRANSFER
-                        && (s.getStatus() == BookingStatus.CONFIRMED
-                        || s.getStatus() == BookingStatus.PROCESSING
-                        || s.getStatus() == BookingStatus.AWAITING_PRICE_CONFIRMATION
+                        && (s.getStatus() == BookingStatus.PROCESSING
                         || s.getStatus() == BookingStatus.CANCELLING))) {
             throw new InvalidBookingDataException("Cancel dependent TRANSFER booking before replacing HOTEL");
         }
@@ -365,7 +363,7 @@ public class OrderValidator {
                 throw new InvalidBookingDataException("Room must not be null");
             }
             if (!room.isRoomIdentifierPresent()) {
-                throw new InvalidBookingDataException("Room category, roomId, or variantId must be provided");
+                throw new InvalidBookingDataException("Room requires roomId or a UUID variantId; identifiers must agree");
             }
             if (room.quantity() != null && room.quantity() < 1) {
                 throw new InvalidBookingDataException("Room quantity must be positive");

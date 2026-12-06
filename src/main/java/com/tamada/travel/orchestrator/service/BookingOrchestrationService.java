@@ -1,8 +1,9 @@
 package com.tamada.travel.orchestrator.service;
 
+import lombok.Setter;
+import lombok.Getter;
 import com.tamada.travel.orchestrator.config.SagaCompensationProperties;
 import com.tamada.travel.orchestrator.config.SagaExecutionProperties;
-import com.tamada.travel.orchestrator.dto.error.StepErrorDetailsResponse;
 import com.tamada.travel.orchestrator.exception.InvalidStateTransitionException;
 import com.tamada.travel.orchestrator.exception.OrderNotFoundException;
 import com.tamada.travel.orchestrator.model.BookingStatus;
@@ -59,7 +60,11 @@ public class BookingOrchestrationService {
     private final SagaMetrics metrics;
     private final Executor taskExecutor;
     private final OutboxService outboxService;
+    @Getter
+    @Setter
     private boolean partialCompensationEnabled;
+    @Getter
+    @Setter
     private boolean parallelStepsEnabled;
 
     public BookingOrchestrationService(
@@ -90,22 +95,6 @@ public class BookingOrchestrationService {
         this.parallelStepsEnabled = executionProperties != null && executionProperties.parallelStepsEnabled();
         this.outboxService = outboxService;
         this.taskExecutor = taskExecutor;
-    }
-
-    public boolean isPartialCompensationEnabled() {
-        return partialCompensationEnabled;
-    }
-
-    public void setPartialCompensationEnabled(boolean partialCompensationEnabled) {
-        this.partialCompensationEnabled = partialCompensationEnabled;
-    }
-
-    public boolean isParallelStepsEnabled() {
-        return parallelStepsEnabled;
-    }
-
-    public void setParallelStepsEnabled(boolean parallelStepsEnabled) {
-        this.parallelStepsEnabled = parallelStepsEnabled;
     }
 
     public CompositeOrder orchestrate(UUID orderId) {
@@ -307,6 +296,8 @@ public class BookingOrchestrationService {
         CompositeOrder order = findOrder(orderId);
         List<BookingStep> pendingSteps = order.getBookingSteps().stream()
                 .filter(step -> step.getStatus() == BookingStatus.PENDING)
+                .filter(step -> step.getType() != BookingType.TRANSFER || order.getBookingSteps().stream()
+                        .anyMatch(hotel -> hotel.getType() == BookingType.HOTEL && hotel.getStatus() == BookingStatus.CONFIRMED))
                 .toList();
         if (pendingSteps.size() < 2
                 || pendingSteps.stream().anyMatch(step -> step.getType() == BookingType.FLIGHT)) {

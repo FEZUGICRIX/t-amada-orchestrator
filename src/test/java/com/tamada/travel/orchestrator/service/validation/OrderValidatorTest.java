@@ -50,8 +50,8 @@ class OrderValidatorTest {
         assertDoesNotThrow(() -> validator.validateHotelReplacement(
                 UUID.randomUUID(), new BigDecimal("300.00"), 2,
                 "2026-12-10", "2026-12-15", List.of(
-                        new HotelRoomRequest("Standard", "Basic", new BigDecimal("100.00")),
-                        new HotelRoomRequest("Suite", "Basic", new BigDecimal("200.00")))));
+                        catalogRoom("Standard", "Basic", new BigDecimal("100.00")),
+                        catalogRoom("Suite", "Basic", new BigDecimal("200.00")))));
     }
 
     @ParameterizedTest
@@ -68,7 +68,7 @@ class OrderValidatorTest {
 
     private static Stream<Arguments> invalidHotelReplacements() {
         UUID resourceId = UUID.randomUUID();
-        var rooms = List.of(new HotelRoomRequest("Standard", "Basic", new BigDecimal("100.00")));
+        var rooms = List.of(catalogRoom("Standard", "Basic", new BigDecimal("100.00")));
         return Stream.of(
                 Arguments.of(null, BigDecimal.ONE.negate(), 2, null, null, null,
                         "Resource id must not be null"),
@@ -187,7 +187,7 @@ class OrderValidatorTest {
                         UUID.randomUUID(),
                         new BigDecimal("10000.00"),
                         1,
-                        List.of(new HotelRoomRequest("Люкс", "С завтраком", new BigDecimal("10000.00")))
+                        List.of(catalogRoom("Люкс", "С завтраком", new BigDecimal("10000.00")))
                 )
         );
 
@@ -210,8 +210,8 @@ class OrderValidatorTest {
                         "2026-12-10",
                         "2026-12-15",
                         List.of(
-                                new HotelRoomRequest("Люкс", "Тариф", new BigDecimal("10000.00")),
-                                new HotelRoomRequest("Стандарт", "Тариф", new BigDecimal("10000.00"))
+                                catalogRoom("Люкс", "Тариф", new BigDecimal("10000.00")),
+                                catalogRoom("Стандарт", "Тариф", new BigDecimal("10000.00"))
                         )
                 )
         );
@@ -235,8 +235,8 @@ class OrderValidatorTest {
                         "2026-12-10",
                         "2026-12-15",
                         List.of(
-                                new HotelRoomRequest("Люкс", "Тариф", new BigDecimal("10000.00")),
-                                new HotelRoomRequest("Стандарт", "Тариф", new BigDecimal("10000.00"))
+                                catalogRoom("Люкс", "Тариф", new BigDecimal("10000.00")),
+                                catalogRoom("Стандарт", "Тариф", new BigDecimal("10000.00"))
                         )
                 )
         );
@@ -306,7 +306,7 @@ class OrderValidatorTest {
                                 1,
                                 null,
                                 "2026-12-15",
-                                List.of(new HotelRoomRequest("Стандарт", "Тариф", new BigDecimal("10000.00")))
+                                List.of(catalogRoom("Стандарт", "Тариф", new BigDecimal("10000.00")))
                         )
                 ))
         );
@@ -323,7 +323,7 @@ class OrderValidatorTest {
                                 1,
                                 "2026-12-15",
                                 "2026-12-15",
-                                List.of(new HotelRoomRequest("Стандарт", "Тариф", new BigDecimal("10000.00")))
+                                List.of(catalogRoom("Стандарт", "Тариф", new BigDecimal("10000.00")))
                         )
                 ))
         );
@@ -438,7 +438,7 @@ class OrderValidatorTest {
                 1,
                 "2026-12-10",
                 "2026-12-16",
-                List.of(new HotelRoomRequest("Стандарт", "Базовый", new BigDecimal("12000.00")))
+                List.of(catalogRoom("Стандарт", "Базовый", new BigDecimal("12000.00")))
         );
 
         CreateBookingStepRequest basicInsurance = new CreateBookingStepRequest(
@@ -516,7 +516,7 @@ class OrderValidatorTest {
                 1,
                 "2026-12-10",
                 "2026-12-16",
-                List.of(new HotelRoomRequest("Стандарт", "Базовый", new BigDecimal("12000.00")))
+                List.of(catalogRoom("Стандарт", "Базовый", new BigDecimal("12000.00")))
         );
 
         CreateBookingStepRequest tamperedPrice = new CreateBookingStepRequest(
@@ -570,7 +570,7 @@ class OrderValidatorTest {
                 UUID.randomUUID(),
                 new BigDecimal("10000.00"),
                 1, "2026-12-10", "2026-12-15",
-                List.of(new HotelRoomRequest("Стандарт", "Базовый", new BigDecimal("10000.00"))),
+                List.of(catalogRoom("Стандарт", "Базовый", new BigDecimal("10000.00"))),
                 "2026-12-10", null, null, null
         );
         assertThrows(InvalidBookingDataException.class, () -> validator.validateBookingStep(hotelWithFlightDates));
@@ -646,7 +646,7 @@ class OrderValidatorTest {
                 1,
                 "2026-12-10",
                 "2026-12-15",
-                List.of(new HotelRoomRequest("Стандарт", "Базовый", price))
+                List.of(catalogRoom("Стандарт", "Базовый", price))
         );
     }
 
@@ -661,4 +661,8 @@ class OrderValidatorTest {
                 "1234 567890"
         );
     }
+    private static HotelRoomRequest catalogRoom(String category, String tariff, BigDecimal price) {
+        return new HotelRoomRequest(UUID.randomUUID(), null, category, tariff, null, price, 1, null, null);
+    }
+
 }

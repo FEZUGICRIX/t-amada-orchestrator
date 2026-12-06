@@ -84,12 +84,32 @@ public record HotelRoomRequest(
         this(null, variantId, category, tariff, mealType, price, 1, cancellationPolicy, stayConditions);
     }
 
-    @AssertTrue(message = "Room category, roomId, or variantId must be provided")
+    @AssertTrue(message = "Room requires roomId or a UUID variantId; identifiers must agree")
     @JsonIgnore
     public boolean isRoomIdentifierPresent() {
-        return roomId != null
-                || (variantId != null && !variantId.isBlank())
-                || (category != null && !category.isBlank());
+        try {
+            resolvedRoomId(roomId, variantId);
+            return true;
+        } catch (IllegalArgumentException ex) {
+            return false;
+        }
+    }
+
+    public static UUID resolvedRoomId(UUID roomId, String variantId) {
+        UUID variant = null;
+        if (variantId != null && !variantId.isBlank()) {
+            variant = UUID.fromString(variantId.trim());
+            if (!variant.toString().equalsIgnoreCase(variantId.trim())) {
+                throw new IllegalArgumentException("variantId must be a UUID");
+            }
+        }
+        if (roomId == null && variant == null) {
+            throw new IllegalArgumentException("Room requires roomId or a UUID variantId");
+        }
+        if (roomId != null && variant != null && !roomId.equals(variant)) {
+            throw new IllegalArgumentException("roomId and variantId must identify the same room");
+        }
+        return roomId != null ? roomId : variant;
     }
 
     public int effectiveQuantity() {

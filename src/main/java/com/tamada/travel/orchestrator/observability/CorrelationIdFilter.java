@@ -1,5 +1,7 @@
 package com.tamada.travel.orchestrator.observability;
 
+import org.jspecify.annotations.NullMarked;
+import org.jspecify.annotations.Nullable;
 import jakarta.servlet.FilterChain;
 import jakarta.servlet.ServletException;
 import jakarta.servlet.http.HttpServletRequest;
@@ -19,6 +21,7 @@ import java.util.regex.Pattern;
  */
 @Component
 @Order(Ordered.HIGHEST_PRECEDENCE)
+@NullMarked
 public class CorrelationIdFilter extends OncePerRequestFilter {
 
     private static final int MAX_CORRELATION_ID_LENGTH = 128;
@@ -51,7 +54,7 @@ public class CorrelationIdFilter extends OncePerRequestFilter {
         }
     }
 
-    private static String sanitizeCorrelationId(String value) {
+    private static @Nullable String sanitizeCorrelationId(@Nullable String value) {
         if (value == null || value.isBlank()) {
             return null;
         }

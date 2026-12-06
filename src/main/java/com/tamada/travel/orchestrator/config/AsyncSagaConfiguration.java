@@ -19,7 +19,6 @@ import org.springframework.scheduling.annotation.EnableScheduling;
 import java.time.Clock;
 import java.time.Duration;
 import java.util.UUID;
-import java.util.concurrent.Executor;
 import java.util.concurrent.Executors;
 import java.util.concurrent.TimeUnit;
 
@@ -34,33 +33,38 @@ import java.util.concurrent.TimeUnit;
 @EnableConfigurationProperties(SagaExecutionProperties.class)
 public class AsyncSagaConfiguration {
 
-    @Bean(name = "sagaTaskExecutor", destroyMethod = "destroy")
-    public Executor sagaTaskExecutor() {
-        var threadFactory = Thread.ofVirtual().name("saga-vt-", 0).factory();
-        var executorService = Executors.newThreadPerTaskExecutor(threadFactory);
-
-        class VirtualThreadSagaExecutor extends TaskExecutorAdapter implements org.springframework.beans.factory.DisposableBean {
-            public VirtualThreadSagaExecutor() {
-                super(executorService);
-            }
-
-            @Override
-            public void destroy() {
-                executorService.shutdown();
-                try {
-                    if (!executorService.awaitTermination(30, TimeUnit.SECONDS)) {
-                        executorService.shutdownNow();
-                    }
-                } catch (InterruptedException e) {
-                    executorService.shutdownNow();
-                    Thread.currentThread().interrupt();
-                }
-            }
-        }
-
+    @Bean(name = "sagaTaskExecutor")
+    public VirtualThreadSagaExecutor sagaTaskExecutor() {
         var adapter = new VirtualThreadSagaExecutor();
         adapter.setTaskDecorator(new MdcTaskDecorator());
         return adapter;
+    }
+
+    public static final class VirtualThreadSagaExecutor extends TaskExecutorAdapter
+            implements org.springframework.beans.factory.DisposableBean {
+        private final java.util.concurrent.ExecutorService executorService;
+
+        public VirtualThreadSagaExecutor() {
+            this(Executors.newThreadPerTaskExecutor(Thread.ofVirtual().name("saga-vt-", 0).factory()));
+        }
+
+        private VirtualThreadSagaExecutor(java.util.concurrent.ExecutorService executorService) {
+            super(executorService);
+            this.executorService = executorService;
+        }
+
+        @Override
+        public void destroy() {
+            executorService.shutdown();
+            try {
+                if (!executorService.awaitTermination(30, TimeUnit.SECONDS)) {
+                    executorService.shutdownNow();
+                }
+            } catch (InterruptedException e) {
+                executorService.shutdownNow();
+                Thread.currentThread().interrupt();
+            }
+        }
     }
 
     @Bean

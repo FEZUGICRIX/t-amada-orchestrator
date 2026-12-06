@@ -1,5 +1,7 @@
 package com.tamada.travel.orchestrator.client;
 
+import lombok.Getter;
+import lombok.extern.slf4j.Slf4j;
 import com.tamada.travel.orchestrator.client.dto.BookingRequest;
 import com.tamada.travel.orchestrator.client.dto.BookingResponse;
 import com.tamada.travel.orchestrator.client.dto.CancelBookingRequest;
@@ -9,8 +11,6 @@ import com.tamada.travel.orchestrator.exception.ExternalBookingException;
 import com.tamada.travel.orchestrator.model.BookingType;
 import io.github.resilience4j.circuitbreaker.CallNotPermittedException;
 import io.github.resilience4j.circuitbreaker.CircuitBreaker;
-import org.slf4j.Logger;
-import org.slf4j.LoggerFactory;
 import org.springframework.http.HttpStatus;
 
 import java.time.Instant;
@@ -22,11 +22,12 @@ import java.util.Objects;
  * Защищает оркестратор от каскадного зависания потоков при деградации или падении внешних сервисов (отелей, авиа и т.д.).
  * При переходе в состояние OPEN мгновенно прерывает вызовы (Fail Fast), не тратя ресурсы на сеть и таймауты.
  */
+@Slf4j
 public class CircuitBreakerBookingClient implements BookingClient {
 
-    private static final Logger log = LoggerFactory.getLogger(CircuitBreakerBookingClient.class);
-
+    @Getter
     private final BookingClient delegate;
+    @Getter
     private final CircuitBreaker circuitBreaker;
 
     public CircuitBreakerBookingClient(BookingClient delegate, CircuitBreaker circuitBreaker) {
@@ -71,14 +72,6 @@ public class CircuitBreakerBookingClient implements BookingClient {
             log.warn("Circuit breaker {} rejected cancel call: {}", circuitBreaker.getName(), exception.getMessage());
             throw toCallNotPermittedException(exception, "/cancel");
         }
-    }
-
-    public BookingClient getDelegate() {
-        return delegate;
-    }
-
-    public CircuitBreaker getCircuitBreaker() {
-        return circuitBreaker;
     }
 
     private ExternalBookingException toCallNotPermittedException(CallNotPermittedException exception, String path) {

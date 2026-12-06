@@ -84,6 +84,8 @@ public record OutboxKafkaProperties(
     }
 
     @ConstructorBinding
+    // Direct Java callers can supply raw values before Bean Validation runs.
+    @SuppressWarnings("ConstantValue")
     public OutboxKafkaProperties {
         if (topic == null || topic.isBlank()) {
             topic = "tamada.order-events";
@@ -119,4 +121,5 @@ public record OutboxKafkaProperties(
             retryMaxDelay = Duration.ofMinutes(5);
         }
     }
+
 }

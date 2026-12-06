@@ -154,7 +154,7 @@ public class RestBookingClient implements BookingClient {
         if (message == null || message.isBlank()) {
             message = exception.getStatusText();
         }
-        if (message == null || message.isBlank()) {
+        if (message.isBlank()) {
             message = "External service error (" + exception.getStatusCode().value() + ")";
         }
 

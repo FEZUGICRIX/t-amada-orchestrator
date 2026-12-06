@@ -101,8 +101,39 @@ public record BookingStepResponse(
         BigDecimal previousPrice,
 
         @Schema(description = "Направление рейса (только для FLIGHT)")
-        FlightDirection flightDirection
+        FlightDirection flightDirection,
+        String destinationAddress,
+        String outboundTime,
+        String returnTime,
+        String transferRouteType
 ) {
+    public BookingStepResponse(
+            UUID id,
+            BookingType type,
+            UUID resourceId,
+            BookingStatus status,
+            String externalId,
+            BigDecimal price,
+            Integer roomsCount,
+            String checkIn,
+            String checkOut,
+            List<HotelRoomResponse> rooms,
+            String errorCode,
+            String errorMessage,
+            String userMessage,
+            String cancellationReason,
+            StepErrorDetailsResponse errorDetails,
+            String departureDate,
+            String arrivalDate,
+            InsurancePlan insurancePlan,
+            Integer durationDays,
+            BigDecimal proposedPrice,
+            BigDecimal previousPrice,
+            FlightDirection flightDirection
+    ) {
+        this(id, type, resourceId, status, externalId, price, roomsCount, checkIn, checkOut, rooms, errorCode, errorMessage, userMessage, cancellationReason, errorDetails, departureDate, arrivalDate, insurancePlan, durationDays, proposedPrice, previousPrice, flightDirection, null, null, null, null);
+    }
+
     public BookingStepResponse(
             UUID id,
             BookingType type,

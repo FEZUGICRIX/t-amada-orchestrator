@@ -20,16 +20,16 @@ public class OpenApiConfig {
                         .version("1.0.0")
                         .description("""
                                 Сервис оркестрации составного заказа путешествия (паттерн Saga).
-                                
+
                                 ### Возможности:
                                 - **Создание составных заказов** (авиабилеты, отели, страховки, трансферы).
                                 - **Последовательное бронирование**: `FLIGHT` -> `HOTEL` -> `INSURANCE` -> `TRANSFER`.
                                 - **Автоматическая компенсация**: отмена уже забронированных ресурсов при ошибке на промежуточном шаге.
                                 - **Ручная отмена заказа**.
-                                
+
                                 ### Жизненный цикл заказа:
-                                `NEW` -> `PROCESSING` -> `COMPLETED`  
-                                `NEW` / `PROCESSING` / `COMPLETED` -> `CANCELLING` -> `CANCELLED`  
+                                `NEW` -> `PROCESSING` -> `COMPLETED`
+                                `NEW` / `PROCESSING` / `COMPLETED` -> `CANCELLING` -> `CANCELLED`
                                 `PROCESSING` (при ошибке) -> `FAILED` -> `CANCELLING` -> `CANCELLED`
                                 """)
                         .contact(new Contact()

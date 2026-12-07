@@ -209,7 +209,7 @@ public class OrderValidator {
     }
 
     /**
-     * Валидирует шаг страхования по суточной формуле {@code price = dailyRate * durationDays * passengersCount}
+     * Валидирует шаг страхования по суточной формуле {@code price = dailyRate * durationDays * (adultsCount + 0.70 * childrenCount)}
      * на основе дат перелётов/проживания в заказе.
      */
     public InsurancePricingResult validateAndResolveInsurance(
@@ -221,14 +221,21 @@ public class OrderValidator {
             return null;
         }
         Integer durationDays = calculateTripDurationDaysFromRequests(allBookings);
-        int passengersCount = passengers != null ? passengers.size() : 0;
-        return validateAndResolveInsurance(insuranceStep, durationDays, passengersCount);
+        int adultsCount = passengers == null ? 0 : (int) passengers.stream().filter(p -> p.type() == PassengerType.ADULT).count();
+        int childrenCount = passengers == null ? 0 : (int) passengers.stream().filter(p -> p.type() == PassengerType.CHILD).count();
+        return validateAndResolveInsurance(insuranceStep, durationDays, adultsCount, childrenCount);
     }
 
     public InsurancePricingResult validateAndResolveInsurance(
             CreateBookingStepRequest insuranceStep,
             Integer tripDurationDays,
             int passengersCount
+    ) {
+        return validateAndResolveInsurance(insuranceStep, tripDurationDays, passengersCount, 0);
+    }
+
+    public InsurancePricingResult validateAndResolveInsurance(
+            CreateBookingStepRequest insuranceStep, Integer tripDurationDays, int adultsCount, int childrenCount
     ) {
         if (insuranceStep == null || insuranceStep.type() != BookingType.INSURANCE) {
             return null;
@@ -254,7 +261,7 @@ public class OrderValidator {
         }
         InsurancePlan plan = InsurancePlan.fromString(insuranceStep.insurancePlan());
 
-        if (passengersCount < 1) {
+        if (adultsCount + childrenCount < 1) {
             throw new InvalidBookingDataException("At least one passenger is required to calculate INSURANCE price");
         }
         if (tripDurationDays == null) {
@@ -269,12 +276,12 @@ public class OrderValidator {
             );
         }
 
-        BigDecimal expectedPrice = plan.calculatePrice(tripDurationDays, passengersCount);
+        BigDecimal expectedPrice = plan.calculatePrice(tripDurationDays, adultsCount, childrenCount);
         if (insuranceStep.price() != null && insuranceStep.price().compareTo(expectedPrice) != 0) {
             throw new InvalidBookingDataException(
                     "Insurance step price (" + insuranceStep.price() + ") does not match expected price ("
                             + expectedPrice + ") for plan " + plan + " (" + plan.getDailyRate()
-                            + " * " + tripDurationDays + " days * " + passengersCount + " passengers)"
+                            + " * " + tripDurationDays + " days * (" + adultsCount + " adults + 0.70 * " + childrenCount + " children))"
             );
         }
 
@@ -429,7 +436,7 @@ public class OrderValidator {
         LocalDate earliest = dates.stream().min(LocalDate::compareTo).orElseThrow();
         LocalDate latest = dates.stream().max(LocalDate::compareTo).orElseThrow();
         long days = ChronoUnit.DAYS.between(earliest, latest);
-        return (int) Math.max(1L, days);
+        return (int) Math.max(1L, days + 1);
     }
 
     private LocalDate parseFlexibleDate(String value, String fieldName) {

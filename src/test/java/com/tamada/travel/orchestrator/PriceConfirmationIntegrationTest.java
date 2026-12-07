@@ -146,8 +146,8 @@ class PriceConfirmationIntegrationTest {
         UUID hotelId = UUID.randomUUID();
         UUID insuranceId = UUID.randomUUID();
 
-        // 1. Create order via HTTP with INSURANCE (BASIC, 6 days, 2 passengers -> 900.00)
-        // Base price = 10000 + 9100 + 900 = 20000.00, serviceFee (0.67%) = 134.00, total = 20134.00
+        // 1. Create order via HTTP with INSURANCE (BASIC, 7 days, 2 adults -> 1050.00)
+        // Base price = 10000 + 9100 + 1050 = 20150.00, serviceFee (0.67%) = 135.01, total = 20285.01
         mockMvc.perform(post("/api/v1/orders")
                         .contentType(MediaType.APPLICATION_JSON)
                         .content("""
@@ -180,7 +180,7 @@ class PriceConfirmationIntegrationTest {
                                       "type": "INSURANCE",
                                       "resourceId": "%s",
                                       "insurancePlan": "BASIC",
-                                      "price": 900.00
+                                      "price": 1050.00
                                     }
                                   ],
                                   "passengers": [
@@ -206,9 +206,9 @@ class PriceConfirmationIntegrationTest {
                                 }
                                 """.formatted(flightId, hotelId, insuranceId)))
                 .andExpect(status().isCreated())
-                .andExpect(jsonPath("$.basePrice").value(20000.00))
-                .andExpect(jsonPath("$.serviceFee").value(134.00))
-                .andExpect(jsonPath("$.totalPrice").value(20134.00));
+                .andExpect(jsonPath("$.basePrice").value(20150.00))
+                .andExpect(jsonPath("$.serviceFee").value(135.01))
+                .andExpect(jsonPath("$.totalPrice").value(20285.01));
 
         BookingStep flightStep = storedOrder.getBookingSteps().get(0);
         BookingStep hotelStep = storedOrder.getBookingSteps().get(1);
@@ -222,10 +222,10 @@ class PriceConfirmationIntegrationTest {
         mockMvc.perform(post("/api/v1/orders/{id}/start", orderId))
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.status").value("AWAITING_USER_CONFIRMATION"))
-                .andExpect(jsonPath("$.basePrice").value(20000.00))
-                .andExpect(jsonPath("$.proposedBasePrice").value(21000.00))
-                .andExpect(jsonPath("$.proposedServiceFee").value(140.70))
-                .andExpect(jsonPath("$.proposedTotalPrice").value(21140.70))
+                .andExpect(jsonPath("$.basePrice").value(20150.00))
+                .andExpect(jsonPath("$.proposedBasePrice").value(21150.00))
+                .andExpect(jsonPath("$.proposedServiceFee").value(141.71))
+                .andExpect(jsonPath("$.proposedTotalPrice").value(21291.71))
                 .andExpect(jsonPath("$.bookingSteps[0].status").value("CONFIRMED"))
                 .andExpect(jsonPath("$.bookingSteps[1].status").value("AWAITING_PRICE_CONFIRMATION"))
                 .andExpect(jsonPath("$.bookingSteps[1].price").value(9100.00))
@@ -236,15 +236,15 @@ class PriceConfirmationIntegrationTest {
         mockMvc.perform(post("/api/v1/orders/{id}/start", orderId))
                 .andExpect(status().isConflict());
 
-        // 3. Confirm price change -> HOTEL becomes CONFIRMED at 10100.00, INSURANCE books at 900.00 -> COMPLETED
-        expectBookResponse(insuranceStep, UUID.randomUUID(), "CONFIRMED", new BigDecimal("900.00"));
+        // 3. Confirm price change -> HOTEL becomes CONFIRMED at 10100.00, INSURANCE books at 1050.00 -> COMPLETED
+        expectBookResponse(insuranceStep, UUID.randomUUID(), "CONFIRMED", null);
 
         mockMvc.perform(post("/api/v1/orders/{id}/confirm-price", orderId))
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.status").value("COMPLETED"))
-                .andExpect(jsonPath("$.basePrice").value(21000.00))
-                .andExpect(jsonPath("$.serviceFee").value(140.70))
-                .andExpect(jsonPath("$.totalPrice").value(21140.70))
+                .andExpect(jsonPath("$.basePrice").value(21150.00))
+                .andExpect(jsonPath("$.serviceFee").value(141.71))
+                .andExpect(jsonPath("$.totalPrice").value(21291.71))
                 .andExpect(jsonPath("$.bookingSteps[1].status").value("CONFIRMED"))
                 .andExpect(jsonPath("$.bookingSteps[1].price").value(10100.00))
                 .andExpect(jsonPath("$.bookingSteps[1].previousPrice").value(9100.00))

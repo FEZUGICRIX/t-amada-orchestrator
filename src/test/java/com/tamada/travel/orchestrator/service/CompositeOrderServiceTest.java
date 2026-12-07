@@ -939,24 +939,24 @@ class CompositeOrderServiceTest {
         CreateBookingStepRequest insurance = new CreateBookingStepRequest(
                 BookingType.INSURANCE,
                 insuranceId,
-                new BigDecimal("900.00"),
+                new BigDecimal("892.50"),
                 null, null, null, null,
-                null, null, "BASIC", 6
+                null, null, "BASIC", 7
         );
         List<PassengerRequest> passengers = List.of(
                 new PassengerRequest(PassengerType.ADULT, "Иван", "Иванов", LocalDate.of(1990, 1, 1), "RU", "PASSPORT", "1"),
-                new PassengerRequest(PassengerType.ADULT, "Мария", "Иванова", LocalDate.of(1992, 2, 2), "RU", "PASSPORT", "2")
+                new PassengerRequest(PassengerType.CHILD, "Мария", "Иванова", LocalDate.of(1992, 2, 2), "RU", "PASSPORT", "2")
         );
 
         when(repository.save(any(CompositeOrder.class))).thenAnswer(invocation -> invocation.getArgument(0));
 
         OrderResponse created = service.createOrder(new CreateOrderRequest(List.of(flight, hotel, insurance), passengers, null));
 
-        // 10000 + 9100 + 900 = 20000.00 -> 0.67% = 134.00 -> 20134.00
-        assertEquals(new BigDecimal("20000.00"), created.basePrice());
-        assertEquals(new BigDecimal("134.00"), created.serviceFee());
-        assertEquals(new BigDecimal("20134.00"), created.totalPrice());
-        assertEquals(6, created.bookingSteps().get(2).durationDays());
+        // 10000 + 9100 + 892.50 = 19992.50 -> 0.67% = 133.95 -> 20126.45
+        assertEquals(new BigDecimal("19992.50"), created.basePrice());
+        assertEquals(new BigDecimal("133.95"), created.serviceFee());
+        assertEquals(new BigDecimal("20126.45"), created.totalPrice());
+        assertEquals(7, created.bookingSteps().get(2).durationDays());
 
         // Now test cancelling pending insurance step -> base 19100.00, fee 127.97, total 19227.97
         UUID orderId = UUID.randomUUID();
@@ -966,7 +966,7 @@ class CompositeOrderServiceTest {
         org.springframework.test.util.ReflectionTestUtils.setField(f, "id", UUID.randomUUID());
         BookingStep h = storedOrder.addBookingStep(BookingType.HOTEL, hotelId, new BigDecimal("9100.00"));
         org.springframework.test.util.ReflectionTestUtils.setField(h, "id", UUID.randomUUID());
-        BookingStep ins = storedOrder.addBookingStep(BookingType.INSURANCE, insuranceId, new BigDecimal("900.00"));
+        BookingStep ins = storedOrder.addBookingStep(BookingType.INSURANCE, insuranceId, new BigDecimal("892.50"));
         UUID insStepId = UUID.randomUUID();
         org.springframework.test.util.ReflectionTestUtils.setField(ins, "id", insStepId);
 
@@ -977,6 +977,89 @@ class CompositeOrderServiceTest {
         assertEquals(new BigDecimal("19100.00"), afterCancel.basePrice());
         assertEquals(new BigDecimal("127.97"), afterCancel.serviceFee());
         assertEquals(new BigDecimal("19227.97"), afterCancel.totalPrice());
+    }
+
+    @Test
+    void shouldKeepChildDiscountAndFreeInfantWhenHotelCancellationShortensInsurance() {
+        var order = CompositeOrder.create();
+        UUID orderId = UUID.randomUUID();
+        org.springframework.test.util.ReflectionTestUtils.setField(order, "id", orderId);
+        var flight = order.addBookingStep(BookingType.FLIGHT, UUID.randomUUID(), new BigDecimal("10000.00"));
+        org.springframework.test.util.ReflectionTestUtils.setField(flight, "id", UUID.randomUUID());
+        flight.setFlightDates("2026-12-10", "2026-12-10");
+        var hotel = order.addBookingStep(BookingType.HOTEL, UUID.randomUUID(), new BigDecimal("9100.00"));
+        UUID hotelStepId = UUID.randomUUID();
+        org.springframework.test.util.ReflectionTestUtils.setField(hotel, "id", hotelStepId);
+        hotel.setStayDates("2026-12-10", "2026-12-16");
+        var insurance = order.addBookingStep(BookingType.INSURANCE, UUID.randomUUID(), new BigDecimal("892.50"));
+        org.springframework.test.util.ReflectionTestUtils.setField(insurance, "id", UUID.randomUUID());
+        org.springframework.test.util.ReflectionTestUtils.setField(insurance, "insurancePlan", com.tamada.travel.orchestrator.model.InsurancePlan.BASIC);
+        insurance.updateInsurancePricing(7, new BigDecimal("892.50"));
+        for (var type : List.of(PassengerType.ADULT, PassengerType.CHILD, PassengerType.INFANT)) {
+            order.addPassenger(type, "First", "Last", LocalDate.of(2020, 1, 1), "RU", "PASSPORT", "1");
+        }
+        when(repository.findById(orderId)).thenReturn(Optional.of(order));
+        when(repository.save(any(CompositeOrder.class))).thenAnswer(invocation -> invocation.getArgument(0));
+
+        var response = service.cancelStep(orderId, hotelStepId);
+
+        assertEquals(1, insurance.getDurationDays());
+        assertEquals(new BigDecimal("127.50"), insurance.getPrice());
+        assertEquals(new BigDecimal("10127.50"), response.basePrice());
+        assertEquals(new BigDecimal("67.85"), response.serviceFee());
+        assertEquals(new BigDecimal("10195.35"), response.totalPrice());
+    }
+
+    @Test
+    void shouldCalculateReplacementInsuranceForMixedGroupWithoutMultiplyingTotalAgain() {
+        var order = CompositeOrder.create();
+        UUID orderId = UUID.randomUUID();
+        org.springframework.test.util.ReflectionTestUtils.setField(order, "id", orderId);
+        var flight = order.addBookingStep(BookingType.FLIGHT, UUID.randomUUID(), new BigDecimal("10000.00"));
+        flight.setFlightDates("2026-12-10", "2026-12-16");
+        var insurance = order.addBookingStep(BookingType.INSURANCE, UUID.randomUUID(), new BigDecimal("892.50"));
+        UUID stepId = UUID.randomUUID();
+        org.springframework.test.util.ReflectionTestUtils.setField(insurance, "id", stepId);
+        for (var type : List.of(PassengerType.ADULT, PassengerType.CHILD, PassengerType.INFANT)) {
+            order.addPassenger(type, "First", "Last", LocalDate.of(2020, 1, 1), "RU", "PASSPORT", "1");
+        }
+        when(repository.findById(orderId)).thenReturn(Optional.of(order));
+        when(repository.save(any(CompositeOrder.class))).thenAnswer(invocation -> invocation.getArgument(0));
+        var request = new CreateBookingStepRequest(BookingType.INSURANCE, UUID.randomUUID(),
+                new BigDecimal("1071.00"), null, null, null, null, null, null, "EXTENDED", 7);
+
+        var response = service.modifyStep(orderId, stepId, BookingType.INSURANCE, request);
+
+        assertEquals(new BigDecimal("1071.00"), insurance.getPrice());
+        assertEquals(7, insurance.getDurationDays());
+        assertEquals(new BigDecimal("11071.00"), response.basePrice());
+        assertEquals(new BigDecimal("74.18"), response.serviceFee());
+        assertEquals(new BigDecimal("11145.18"), response.totalPrice());
+        verifyNoInteractions(compensator);
+    }
+
+    @Test
+    void shouldRejectInvalidInsuranceReplacementBeforeCancellingConfirmedBooking() {
+        var order = CompositeOrder.create();
+        UUID orderId = UUID.randomUUID();
+        org.springframework.test.util.ReflectionTestUtils.setField(order, "id", orderId);
+        var flight = order.addBookingStep(BookingType.FLIGHT, UUID.randomUUID(), BigDecimal.TEN);
+        flight.setFlightDates("2026-12-10", "2026-12-16");
+        var insurance = order.addBookingStep(BookingType.INSURANCE, UUID.randomUUID(), new BigDecimal("892.50"));
+        UUID stepId = UUID.randomUUID();
+        org.springframework.test.util.ReflectionTestUtils.setField(insurance, "id", stepId);
+        insurance.startProcessing();
+        insurance.confirm(UUID.randomUUID().toString());
+        order.addPassenger(PassengerType.ADULT, "First", "Last", LocalDate.of(1990, 1, 1), "RU", "PASSPORT", "1");
+        order.addPassenger(PassengerType.CHILD, "Child", "Last", LocalDate.of(2020, 1, 1), "RU", "PASSPORT", "2");
+        when(repository.findById(orderId)).thenReturn(Optional.of(order));
+        var request = new CreateBookingStepRequest(BookingType.INSURANCE, UUID.randomUUID(),
+                new BigDecimal("1050.00"), null, null, null, null, null, null, "BASIC", 7);
+
+        assertThrows(InvalidBookingDataException.class, () -> service.modifyStep(orderId, stepId, BookingType.INSURANCE, request));
+        verifyNoInteractions(compensator);
+        assertEquals(BookingStatus.CONFIRMED, insurance.getStatus());
+        assertEquals(new BigDecimal("892.50"), insurance.getPrice());
     }
 
     @Test
@@ -998,7 +1081,7 @@ class CompositeOrderServiceTest {
                 UUID.randomUUID(),
                 new BigDecimal("10.00"),
                 null, null, null, null,
-                null, null, "EXTENDED", 6
+                null, null, "EXTENDED", 7
         );
         List<PassengerRequest> passengers = List.of(
                 new PassengerRequest(PassengerType.ADULT, "Иван", "Иванов", LocalDate.of(1990, 1, 1), "RU", "PASSPORT", "1"),

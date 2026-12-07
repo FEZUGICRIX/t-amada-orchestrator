@@ -630,6 +630,7 @@ class RestBookingClientTest {
         server.expect(requestTo("http://localhost:3001/api/v1/flight/book"))
                 .andExpect(method(HttpMethod.POST))
                 .andExpect(content().contentTypeCompatibleWith(MediaType.APPLICATION_JSON))
+                .andExpect(jsonPath("$.flightClass").doesNotExist())
                 .andExpect(jsonPath("$.seatsCount").doesNotExist())
                 .andExpect(jsonPath("$.adultsCount").value(1))
                 .andExpect(jsonPath("$.childrenCount").value(1))

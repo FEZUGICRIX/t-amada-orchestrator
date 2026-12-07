@@ -27,7 +27,7 @@ public record CreateBookingStepRequest(
         @NotNull(message = "Resource id must not be null")
         UUID resourceId,
 
-        @Schema(description = "Стоимость услуги", example = "15000.00")
+        @Schema(description = "Стоимость услуги за всю группу; для INSURANCE — totalPrice поиска, без повторного умножения на пассажиров", example = "15000.00")
         @PositiveOrZero(message = "Price must not be negative")
         BigDecimal price,
 
@@ -69,7 +69,7 @@ public record CreateBookingStepRequest(
         @JsonAlias({"insurance_plan", "plan", "coverageType", "coverage_type", "tariff"})
         String insurancePlan,
 
-        @Schema(description = "Длительность поездки в днях (вычисляется по датам перелётов/проживания)", example = "6")
+        @Schema(description = "Длительность страхования в днях, включая обе крайние даты перелётов/проживания", example = "6")
         @JsonProperty("durationDays")
         @JsonAlias({"duration_days", "days"})
         @Positive(message = "Duration days must be positive")

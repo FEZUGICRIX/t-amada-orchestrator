@@ -25,7 +25,7 @@ class SupplierContractTest {
             UUID roomId = UUID.randomUUID();
             String base = "\"resourceId\":\"" + resource + "\",\"bookingReference\":\"" + reference + "\"";
             String fields = switch(type) {
-                case FLIGHT -> ",\"adultsCount\":1,\"childrenCount\":0,\"infantsCount\":0,\"flightClass\":\"ECONOMY\"";
+                case FLIGHT -> ",\"adultsCount\":1,\"childrenCount\":0,\"infantsCount\":0";
                 case HOTEL -> ",\"rooms\":[{\"roomId\":\"" + roomId + "\",\"quantity\":2}],\"checkIn\":\"2026-12-10\",\"checkOut\":\"2026-12-15\"";
                 case TRANSFER -> ",\"destinationAddress\":\"Exact street, 42\",\"outboundTime\":\"2026-12-12T23:50:00+03:00\"";
                 default -> "";

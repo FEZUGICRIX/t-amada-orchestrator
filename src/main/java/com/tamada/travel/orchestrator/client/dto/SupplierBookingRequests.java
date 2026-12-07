@@ -20,7 +20,7 @@ public final class SupplierBookingRequests {
                     throw new IllegalArgumentException("Valid passenger counts are required for FLIGHT");
                 }
                 yield new FlightBookingRequest(request.resourceId(), request.bookingReference(),
-                        request.adultsCount(), request.childrenCount(), request.infantsCount(), "ECONOMY");
+                        request.adultsCount(), request.childrenCount(), request.infantsCount());
             }
             case HOTEL -> {
                 if (request.rooms() == null || request.rooms().isEmpty() || request.checkIn() == null || request.checkOut() == null

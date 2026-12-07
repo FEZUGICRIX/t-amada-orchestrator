@@ -639,3 +639,15 @@ Architecture Decision Records находятся в `docs/adr`.
 Интерактивная документация API доступна после запуска приложения:
 - **Swagger UI**: [http://localhost:8080/swagger-ui.html](http://localhost:8080/swagger-ui.html)
 - **OpenAPI Schema**: [http://localhost:8080/v3/api-docs](http://localhost:8080/v3/api-docs)
+
+
+### Контракт FLIGHT и цены INSURANCE
+
+- `resourceId` рейса — идентификатор предложения с конкретным `flightClass` (поле записи `flights` в Flight Service). Оркестратор не подставляет класс: при отсутствии `flightClass` сервис берёт его из предложения, в том числе BUSINESS.
+- В `POST /api/v1/flight/book` передаются `resourceId`, `bookingReference`, `adultsCount`, `childrenCount`, `infantsCount`. `seatsCount` не требуется и не передаётся: сервис списывает `adultsCount + childrenCount`, младенцы места не занимают. Устаревший параметр сервиса называется `passengersCount`.
+- Для INSURANCE входной `price` — строка с десятичной суммой `totalPrice` из поиска за всю группу, а не `price`/`basePrice` (суточная ставка). Проверка выполняется при создании/замене шага до запуска бронирования и до отмены заменяемой страховки; входная сумма не умножается повторно на пассажиров.
+- Формула совпадает с поиском: `dailyRate × durationDays × (adultsCount + 0.70 × childrenCount)`. Младенцы не увеличивают цену. BASIC — 75.00 ₽/день, EXTENDED — 90.00 ₽/день (согласованное ограничение MVP: фиксированные ставки, совпадающие с seed-данными сервисов).
+- Даты страхования включают начало и конец: 10–16 декабря — 7 дней, один день — 1. При отмене перелёта/отеля ожидающая страховка пересчитывается по оставшимся датам и тем же категориям пассажиров.
+- Пример: BASIC, 7 дней, взрослый + ребёнок + младенец: `75.00 × 7 × 1.70 = 892.50`. Все расчёты оркестратора выполняются в `BigDecimal`, итог страховки и сбор 0.67% округляются до копеек (`HALF_UP`), сбор начисляется один раз на базовую стоимость заказа.
+
+Сверено с `t-amada-services/apps/flight-service/src/app.service.ts`, `dto/create-booking.dto.ts`, `db/schema.ts` и `apps/insurance-service/src/app.service.ts`, `db/seed.ts`.

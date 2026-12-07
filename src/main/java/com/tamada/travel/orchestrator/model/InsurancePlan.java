@@ -26,15 +26,20 @@ public enum InsurancePlan {
      * {@code dailyRate * durationDays * passengersCount}.
      */
     public BigDecimal calculatePrice(int durationDays, int passengersCount) {
+        return calculatePrice(durationDays, passengersCount, 0);
+    }
+
+    /** Group total: children pay 70%, infants are excluded, as in insurance search. */
+    public BigDecimal calculatePrice(int durationDays, int adultsCount, int childrenCount) {
         if (durationDays < 1) {
             throw new InvalidBookingDataException("Insurance durationDays must be at least 1");
         }
-        if (passengersCount < 1) {
+        if (adultsCount < 0 || childrenCount < 0 || adultsCount + childrenCount < 1) {
             throw new InvalidBookingDataException("At least one passenger is required to calculate INSURANCE price");
         }
         return dailyRate
                 .multiply(BigDecimal.valueOf(durationDays))
-                .multiply(BigDecimal.valueOf(passengersCount))
+                .multiply(BigDecimal.valueOf(adultsCount).add(new BigDecimal("0.70").multiply(BigDecimal.valueOf(childrenCount))))
                 .setScale(2, RoundingMode.HALF_UP);
     }
 

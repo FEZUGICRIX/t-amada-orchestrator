@@ -13,6 +13,7 @@ import com.tamada.travel.orchestrator.model.BookingStatus;
 import com.tamada.travel.orchestrator.model.BookingStep;
 import com.tamada.travel.orchestrator.model.BookingType;
 import com.tamada.travel.orchestrator.model.CompositeOrder;
+import com.tamada.travel.orchestrator.model.PassengerType;
 import com.tamada.travel.orchestrator.model.OrderStatus;
 import com.tamada.travel.orchestrator.repository.CompositeOrderRepository;
 import com.tamada.travel.orchestrator.repository.OrderOperationHistoryRepository;
@@ -396,6 +397,9 @@ public class CompositeOrderService {
         }
 
         validator.validateReplacement(order.getBookingSteps(), step, request);
+        if (step.getType() == BookingType.INSURANCE) {
+            resolveInsurancePricing(order, request);
+        }
 
         boolean isHotel = step.getType() == BookingType.HOTEL;
         boolean needsCompensation = step.getStatus() == BookingStatus.CONFIRMED
@@ -416,9 +420,7 @@ public class CompositeOrderService {
         BigDecimal price;
         OrderValidator.InsurancePricingResult insuranceResult = null;
         if (step.getType() == BookingType.INSURANCE) {
-            Integer tripDuration = validator.calculateTripDurationDaysFromSteps(order.getBookingSteps());
-            int passengersCount = order.getPassengers() != null ? order.getPassengers().size() : 0;
-            insuranceResult = validator.validateAndResolveInsurance(request, tripDuration, passengersCount);
+            insuranceResult = resolveInsurancePricing(order, request);
             price = insuranceResult.expectedPrice();
         } else {
             price = resolveStepPrice(request);
@@ -667,6 +669,13 @@ public class CompositeOrderService {
         return false;
     }
 
+    private OrderValidator.InsurancePricingResult resolveInsurancePricing(CompositeOrder order, CreateBookingStepRequest request) {
+        return validator.validateAndResolveInsurance(request,
+                validator.calculateTripDurationDaysFromSteps(order.getBookingSteps()),
+                order.countPassengersByType(PassengerType.ADULT),
+                order.countPassengersByType(PassengerType.CHILD));
+    }
+
     private void recalculatePendingInsuranceIfPresent(CompositeOrder order) {
         order.getBookingSteps().stream()
                 .filter(s -> s.getType() == BookingType.INSURANCE
@@ -675,9 +684,10 @@ public class CompositeOrderService {
                 .findFirst()
                 .ifPresent(insuranceStep -> {
                     Integer newDuration = validator.calculateTripDurationDaysFromSteps(order.getBookingSteps());
-                    int passengersCount = order.getPassengers() != null ? order.getPassengers().size() : 0;
-                    if (newDuration != null && passengersCount > 0) {
-                        BigDecimal newPrice = insuranceStep.getInsurancePlan().calculatePrice(newDuration, passengersCount);
+                    int adultsCount = order.countPassengersByType(PassengerType.ADULT);
+                    int childrenCount = order.countPassengersByType(PassengerType.CHILD);
+                    if (newDuration != null && adultsCount + childrenCount > 0) {
+                        BigDecimal newPrice = insuranceStep.getInsurancePlan().calculatePrice(newDuration, adultsCount, childrenCount);
                         insuranceStep.updateInsurancePricing(newDuration, newPrice);
                     }
                 });

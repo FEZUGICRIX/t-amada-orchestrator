@@ -425,6 +425,19 @@ class OrderValidatorTest {
     }
 
     @Test
+    void shouldAcceptSearchGroupTotalWithChildDiscountAndFreeInfant() {
+        var hotel = new CreateBookingStepRequest(BookingType.HOTEL, UUID.randomUUID(),
+                new BigDecimal("12000.00"), 1, "2026-12-10", "2026-12-16",
+                List.of(catalogRoom("Standard", "Basic", new BigDecimal("12000.00"))));
+        var insurance = new CreateBookingStepRequest(BookingType.INSURANCE, UUID.randomUUID(),
+                new BigDecimal("892.50"), null, null, null, null, null, null, "BASIC", 7);
+        var result = validator.validateAndResolveInsurance(insurance, List.of(hotel, insurance),
+                List.of(passenger(PassengerType.ADULT), passenger(PassengerType.CHILD), passenger(PassengerType.INFANT)));
+        org.junit.jupiter.api.Assertions.assertEquals(new BigDecimal("892.50"), result.expectedPrice());
+        org.junit.jupiter.api.Assertions.assertEquals(7, result.durationDays());
+    }
+
+    @Test
     void shouldValidateBasicAndExtendedInsuranceByDailyFormulaFromStayDates() {
         List<PassengerRequest> twoPassengers = List.of(
                 passenger(PassengerType.ADULT),
@@ -444,28 +457,28 @@ class OrderValidatorTest {
         CreateBookingStepRequest basicInsurance = new CreateBookingStepRequest(
                 BookingType.INSURANCE,
                 UUID.randomUUID(),
-                new BigDecimal("900.00"),
+                new BigDecimal("892.50"),
                 null, null, null, null,
-                null, null, "BASIC", 6
+                null, null, "BASIC", 7
         );
         var basicResult = validator.validateAndResolveInsurance(
                 basicInsurance, List.of(flight, hotel, basicInsurance), twoPassengers
         );
-        org.junit.jupiter.api.Assertions.assertEquals(new BigDecimal("900.00"), basicResult.expectedPrice());
-        org.junit.jupiter.api.Assertions.assertEquals(6, basicResult.durationDays());
+        org.junit.jupiter.api.Assertions.assertEquals(new BigDecimal("892.50"), basicResult.expectedPrice());
+        org.junit.jupiter.api.Assertions.assertEquals(7, basicResult.durationDays());
 
         CreateBookingStepRequest extendedInsurance = new CreateBookingStepRequest(
                 BookingType.INSURANCE,
                 UUID.randomUUID(),
-                new BigDecimal("1080.00"),
+                new BigDecimal("1071.00"),
                 null, null, null, null,
                 null, null, "EXTENDED", null
         );
         var extendedResult = validator.validateAndResolveInsurance(
                 extendedInsurance, List.of(flight, hotel, extendedInsurance), twoPassengers
         );
-        org.junit.jupiter.api.Assertions.assertEquals(new BigDecimal("1080.00"), extendedResult.expectedPrice());
-        org.junit.jupiter.api.Assertions.assertEquals(6, extendedResult.durationDays());
+        org.junit.jupiter.api.Assertions.assertEquals(new BigDecimal("1071.00"), extendedResult.expectedPrice());
+        org.junit.jupiter.api.Assertions.assertEquals(7, extendedResult.durationDays());
     }
 
     @Test
@@ -499,8 +512,8 @@ class OrderValidatorTest {
         var result = validator.validateAndResolveInsurance(
                 insurance, List.of(outboundFlight, returnFlight, insurance), twoPassengers
         );
-        org.junit.jupiter.api.Assertions.assertEquals(6, result.durationDays());
-        org.junit.jupiter.api.Assertions.assertEquals(new BigDecimal("900.00"), result.expectedPrice());
+        org.junit.jupiter.api.Assertions.assertEquals(7, result.durationDays());
+        org.junit.jupiter.api.Assertions.assertEquals(new BigDecimal("1050.00"), result.expectedPrice());
     }
 
     @Test
@@ -532,7 +545,7 @@ class OrderValidatorTest {
                         tamperedPrice, List.of(hotel, tamperedPrice), twoPassengers
                 )
         );
-        assertTrue(priceEx.getMessage().contains("900.00"));
+        assertTrue(priceEx.getMessage().contains("1050.00"));
 
         CreateBookingStepRequest tamperedDuration = new CreateBookingStepRequest(
                 BookingType.INSURANCE,

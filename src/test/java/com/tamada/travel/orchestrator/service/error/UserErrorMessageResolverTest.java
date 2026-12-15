@@ -59,7 +59,7 @@ class UserErrorMessageResolverTest {
                 404,
                 "Not found"
         );
-        assertTrue(msg.contains("не найдена в каталоге поставщика"));
+        assertTrue(msg.contains("недоступно"));
         assertTrue(msg.contains("отеля"));
     }
 
@@ -124,7 +124,7 @@ class UserErrorMessageResolverTest {
                 BookingType.HOTEL
         );
         assertTrue(userMsg.contains("трансфера"));
-        assertTrue(userMsg.contains("не выполнялось"));
+        assertTrue(userMsg.contains("не начали"));
     }
 
     @Test
@@ -134,14 +134,12 @@ class UserErrorMessageResolverTest {
 
         String userMsg = resolver.resolveManualCancellationUserMessage(BookingType.HOTEL);
         assertTrue(userMsg.contains("отеля"));
-        assertTrue(userMsg.contains("по запросу пользователя"));
+        assertTrue(userMsg.contains("отменено"));
     }
 
     @Test
     void shouldResolveOrderFailureMessage() {
         String orderMsg = resolver.resolveOrderFailureMessage(BookingType.HOTEL, "Номер недоступен");
-        assertTrue(orderMsg.contains("Заказ не может быть выполнен"));
-        assertTrue(orderMsg.contains("отеля"));
-        assertTrue(orderMsg.contains("успешно отменены"));
+        assertEquals("Заказ отменён. Номер недоступен", orderMsg);
     }
 }

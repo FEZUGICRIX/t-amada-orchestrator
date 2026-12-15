@@ -44,7 +44,7 @@ public class StepErrorMapper {
         int status = 500;
         String errorCode = "SYSTEM_FAILURE";
         String technicalMessage = exception.getMessage() != null ? exception.getMessage() : "Unknown error";
-        String userMessage = "Сбой при бронировании услуги (" + messageResolver.formatServiceName(type) + "): " + technicalMessage;
+        String userMessage = "Не удалось завершить бронирование " + messageResolver.formatServiceName(type) + ". Попробуйте позже.";
         StepErrorDetailsResponse details = new StepErrorDetailsResponse(
                 status,
                 "Internal Error",

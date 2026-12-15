@@ -2,6 +2,7 @@ package com.tamada.travel.orchestrator.service.error;
 
 import com.tamada.travel.orchestrator.exception.ExternalBookingErrorType;
 import com.tamada.travel.orchestrator.model.BookingType;
+import com.tamada.travel.orchestrator.service.BookingMessages;
 import org.springframework.stereotype.Component;
 
 /**
@@ -22,7 +23,7 @@ public class UserErrorMessageResolver {
         String serviceName = formatServiceName(type);
 
         if (errorType == null) {
-            return "Не удалось забронировать " + serviceName + ": " + cleanMessage(supplierMessage, "неизвестная ошибка");
+            return "Не удалось завершить бронирование " + serviceName + ": " + cleanMessage(supplierMessage, "неизвестная ошибка");
         }
 
         return switch (errorType) {
@@ -32,24 +33,24 @@ public class UserErrorMessageResolver {
                 case INSURANCE -> "Оформление выбранного страхового полиса временно недоступно.";
                 case TRANSFER -> "Выбранный трансфер или автомобиль недоступен для бронирования.";
             };
-            case NOT_FOUND -> "Выбранная услуга (" + serviceName + ") не найдена в каталоге поставщика.";
+            case NOT_FOUND -> "Бронирование " + serviceName + " недоступно. Выберите другой вариант.";
             case VALIDATION_ERROR -> {
                 String detail = cleanMessage(supplierMessage, null);
                 if (detail != null && !detail.isBlank()) {
-                    yield "Некорректные параметры бронирования (" + serviceName + "): " + detail + ".";
+                    yield "Некорректные параметры бронирования " + serviceName + ": " + detail + ".";
                 }
-                yield "Некорректные параметры запроса при бронировании (" + serviceName + ").";
+                yield "Некорректные данные для бронирования " + serviceName + ".";
             }
-            case SYSTEM_FAILURE -> "Сервис поставщика (" + serviceName + ") временно недоступен или не отвечает. Пожалуйста, повторите попытку позже.";
+            case SYSTEM_FAILURE -> "Сервис бронирования " + serviceName + " временно недоступен или не отвечает. Пожалуйста, повторите попытку позже.";
             case UNKNOWN -> {
                 if (httpStatus != null && httpStatus >= 500) {
-                    yield "Сервис поставщика (" + serviceName + ") вернул ошибку сервера. Попробуйте позже.";
+                    yield "Сервис бронирования " + serviceName + " вернул ошибку сервера. Попробуйте позже.";
                 }
                 String detail = cleanMessage(supplierMessage, null);
                 if (detail != null && !detail.isBlank()) {
-                    yield "Ошибка при бронировании (" + serviceName + "): " + detail + ".";
+                    yield "Ошибка при бронировании " + serviceName + ": " + detail + ".";
                 }
-                yield "Не удалось забронировать " + serviceName + ".";
+                yield "Не удалось завершить бронирование " + serviceName + ".";
             }
         };
     }
@@ -77,7 +78,7 @@ public class UserErrorMessageResolver {
     ) {
         String compName = formatServiceName(compensatedType);
         String failedName = formatServiceName(failedType);
-        return "Бронирование (" + compName + ") автоматически отменено в связи с недоступностью другой услуги заказа (" + failedName + ").";
+        return "Бронирование " + compName + " автоматически отменено из-за ошибки при бронировании " + failedName + ".";
     }
 
     /**
@@ -103,7 +104,7 @@ public class UserErrorMessageResolver {
     ) {
         String skippedName = formatServiceName(skippedType);
         String failedName = formatServiceName(failedType);
-        return "Бронирование (" + skippedName + ") отменено и не выполнялось из-за сбоя в услуге (" + failedName + ").";
+        return "Бронирование " + skippedName + " не начали из-за ошибки при бронировании " + failedName + ".";
     }
 
     /**
@@ -117,29 +118,20 @@ public class UserErrorMessageResolver {
      * Формирует понятное пользователю сообщение при ручной отмене.
      */
     public String resolveManualCancellationUserMessage(BookingType type) {
-        return "Услуга (" + formatServiceName(type) + ") отменена по запросу пользователя.";
+        return BookingMessages.cancelled(type);
     }
 
     /**
      * Формирует итоговое сообщение по заказу в целом при сбое одного из шагов.
      */
     public String resolveOrderFailureMessage(BookingType failedType, String failureUserMessage) {
-        String failedName = formatServiceName(failedType);
-        return "Заказ не может быть выполнен: сбой при бронировании " + failedName
-                + (failureUserMessage != null && !failureUserMessage.isBlank() ? " (" + failureUserMessage + ")" : "")
-                + ". Ранее забронированные услуги успешно отменены.";
+        String reason = cleanMessage(failureUserMessage,
+                "Не удалось завершить бронирование " + formatServiceName(failedType) + ".");
+        return "Заказ отменён. " + reason;
     }
 
     public String formatServiceName(BookingType type) {
-        if (type == null) {
-            return "услуги";
-        }
-        return switch (type) {
-            case FLIGHT -> "авиабилета";
-            case HOTEL -> "отеля";
-            case INSURANCE -> "страховки";
-            case TRANSFER -> "трансфера";
-        };
+        return BookingMessages.serviceName(type);
     }
 
     private String cleanMessage(String message, String fallback) {

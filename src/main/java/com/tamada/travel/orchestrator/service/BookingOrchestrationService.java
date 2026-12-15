@@ -111,7 +111,7 @@ public class BookingOrchestrationService {
                 true,
                 null,
                 "Отменено пользователем",
-                "Заказ успешно отменен пользователем."
+                "Заказ отменён по вашему запросу."
         ));
     }
 
@@ -121,7 +121,7 @@ public class BookingOrchestrationService {
                 true,
                 null,
                 "Компенсация по расписанию (Compensation Scheduler)",
-                "Заказ отменен в рамках плановой компенсации зависших отмен."
+                "Заказ отменён."
         ));
     }
 
@@ -138,8 +138,7 @@ public class BookingOrchestrationService {
                         null,
                         null,
                         null,
-                        "Пользователь подтвердил изменение цены поставщиком. Пересчитана стоимость заказа: "
-                                + order.getTotalPrice() + " (включая сервисный сбор " + order.getServiceFee() + ").",
+                        BookingMessages.priceConfirmed(order.getTotalPrice()),
                         null,
                         null
                 );
@@ -161,7 +160,7 @@ public class BookingOrchestrationService {
                     null,
                     null,
                     null,
-                    "Пользователь подтвердил изменение цены поставщиком. Запуск продолжения саги (асинхронно).",
+                    BookingMessages.priceConfirmed(order.getTotalPrice()),
                     null,
                     null
             );
@@ -175,7 +174,7 @@ public class BookingOrchestrationService {
                     null,
                     null,
                     null,
-                    "Возобновление бронирования заказа после согласования цены (асинхронно).",
+                    "Продолжили бронирование по новой цене.",
                     null,
                     null
             );
@@ -204,7 +203,7 @@ public class BookingOrchestrationService {
                         null,
                         null,
                         null,
-                        "Пользователь отклонил изменение цены поставщиком. Запуск отмены бронирований.",
+                        "Вы отклонили новую цену. Отменяем заказ.",
                         null,
                         "Отклонено пользователем из-за изменения цены поставщиком"
                 );
@@ -215,7 +214,7 @@ public class BookingOrchestrationService {
                     true,
                     null,
                     "Отклонено пользователем из-за изменения цены поставщиком",
-                    "Заказ отменен пользователем после изменения цены поставщиком."
+                    "Заказ отменён по вашему запросу."
             );
         });
     }
@@ -317,7 +316,7 @@ public class BookingOrchestrationService {
         OrderStatus currentStatus = order.getStatus();
         if (currentStatus == OrderStatus.NEW) {
             order.startProcessing();
-            recordProcessingStarted(order, "ORDER_PROCESSING", "Начало процесса бронирования услуг заказа.");
+            recordProcessingStarted(order, "ORDER_PROCESSING", "Начали бронирование.");
             return true;
         }
         if (currentStatus == OrderStatus.PROCESSING && allowRecoveryFromProcessing) {
@@ -327,7 +326,7 @@ public class BookingOrchestrationService {
             if (hadInterruptedSteps) {
                 order.recordOperation(
                         null, null, "ORDER_RECOVERY", "PROCESSING", null, null, null,
-                        "Возобновление процесса бронирования зависшего заказа.", null, null
+                        "Возобновили бронирование после перерыва.", null, null
                 );
             }
             return false;
@@ -335,12 +334,12 @@ public class BookingOrchestrationService {
 
         String resumeMessage;
         if (currentStatus == OrderStatus.FAILED) {
-            resumeMessage = "Возобновление бронирования заказа после модификации/замены услуг.";
+            resumeMessage = "Продолжили бронирование после изменения заказа.";
         } else if (currentStatus == OrderStatus.AWAITING_USER_CONFIRMATION) {
-            resumeMessage = "Возобновление бронирования заказа после согласования цены.";
+            resumeMessage = "Продолжили бронирование по новой цене.";
         } else if (currentStatus == OrderStatus.COMPLETED
                 && order.getBookingSteps().stream().anyMatch(step -> step.getStatus() == BookingStatus.PENDING)) {
-            resumeMessage = "До-оркестрация добавленных услуг заказа.";
+            resumeMessage = "Начали бронировать добавленные услуги.";
         } else {
             throw new InvalidStateTransitionException(
                     "Cannot start or resume order processing from status " + currentStatus
@@ -379,7 +378,7 @@ public class BookingOrchestrationService {
                 200,
                 null,
                 null,
-                "Услуга (" + errorMessageResolver.formatServiceName(bookingStep.getType()) + ") успешно подтверждена внешним сервисом.",
+                "Бронирование " + errorMessageResolver.formatServiceName(bookingStep.getType()) + " подтверждено.",
                 null,
                 null
         );
@@ -452,8 +451,7 @@ public class BookingOrchestrationService {
                 String serviceName = errorMessageResolver.formatServiceName(change.step().type());
                 BigDecimal oldPrice = change.result().expectedPrice();
                 BigDecimal newPrice = change.result().actualPrice();
-                String stepMessage = "Поставщик изменил стоимость услуги (" + serviceName + ") с "
-                        + oldPrice + " до " + newPrice + ". Требуется подтверждение пользователя.";
+                String stepMessage = BookingMessages.priceChanged(serviceName, oldPrice, newPrice);
                 if (!reasonBuilder.isEmpty()) {
                     reasonBuilder.append("; ");
                 }
@@ -479,9 +477,8 @@ public class BookingOrchestrationService {
 
             CompositeOrder.PricingSummary proposedPricing = order.calculateProposedPricing();
             String orderReason = "Изменение цены поставщиком (" + reasonBuilder + ")";
-            String orderUserMessage = "Поставщик изменил стоимость одной или нескольких услуг. "
-                    + "Новая итоговая сумма с сервисным сбором: " + proposedPricing.totalPrice()
-                    + ". Подтвердите или отклоните изменение цены.";
+            String orderUserMessage = "Итого с сервисным сбором — "
+                    + BookingMessages.money(proposedPricing.totalPrice()) + ". Ждём вашего решения.";
 
             order.awaitUserConfirmation(orderReason, orderUserMessage);
             order.recordOperation(
@@ -522,8 +519,7 @@ public class BookingOrchestrationService {
                         change.step().type(),
                         change.result().expectedPrice(),
                         change.result().actualPrice(),
-                        "Поставщик изменил цену (" + serviceName + ") с "
-                                + change.result().expectedPrice() + " до " + change.result().actualPrice()
+                        BookingMessages.priceChanged(serviceName, change.result().expectedPrice(), change.result().actualPrice())
                 );
             }
             sseService.publishOrderAwaitingConfirmation(
@@ -630,7 +626,7 @@ public class BookingOrchestrationService {
                         null,
                         primaryInfo.errorCode(),
                         primaryInfo.technicalMessage(),
-                        "Сбой бронирования отеля. Заказ ожидает выбора альтернативного отеля. Выкупленные билеты сохранены.",
+                        "Не удалось забронировать отель. Выберите другой отель. Купленные билеты останутся в силе.",
                         primaryInfo.serializedDetailsJson(),
                         null
                 );
@@ -718,7 +714,7 @@ public class BookingOrchestrationService {
                 null,
                 null,
                 null,
-                "Все услуги заказа успешно забронированы.",
+                "Бронирование завершено.",
                 null,
                 null
         );

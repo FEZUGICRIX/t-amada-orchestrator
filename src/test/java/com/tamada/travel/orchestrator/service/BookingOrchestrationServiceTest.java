@@ -105,6 +105,23 @@ class BookingOrchestrationServiceTest {
     }
 
     @Test
+    void rejectingPriceCancelsOrderWithoutReportingBookingFailure() {
+        CompositeOrder order = createOrder(BookingType.FLIGHT, BookingType.HOTEL);
+        order.startProcessing();
+        BookingStep flight = order.getBookingSteps().getFirst();
+        flight.startProcessing();
+        flight.awaitPriceConfirmation(null, new java.math.BigDecimal("7916.17"));
+        order.awaitUserConfirmation("PRICE_CHANGED", "Цена изменилась.");
+
+        service.rejectPriceChanges(orderId);
+
+        assertEquals(OrderStatus.CANCELLED, order.getStatus());
+        assertEquals("Заказ отменён по вашему запросу.", order.getUserMessage());
+        assertEquals(order.getUserMessage(), order.getOperationHistory().getLast().getUserMessage());
+        assertEquals("Бронирование отеля отменено.", order.getBookingSteps().getLast().getUserMessage());
+    }
+
+    @Test
     void shouldLeaveOrderRecoverableWithoutCompensationWhenConfirmationHistoryFails() {
         CompositeOrder order = createOrder(BookingType.HOTEL);
         stubSuccessfulBooking(order.getBookingSteps().getFirst());
@@ -703,7 +720,7 @@ class BookingOrchestrationServiceTest {
                 .filter(operation -> operation.getOperationType().equals("ORDER_RECOVERY"))
                 .toList();
         assertEquals(1, recovery.size());
-        assertEquals("Возобновление процесса бронирования зависшего заказа.", recovery.getFirst().getUserMessage());
+        assertEquals("Возобновили бронирование после перерыва.", recovery.getFirst().getUserMessage());
         assertTrue(order.getOperationHistory().stream()
                 .noneMatch(operation -> operation.getOperationType().equals("ORDER_PROCESSING")));
     }
@@ -730,7 +747,7 @@ class BookingOrchestrationServiceTest {
                 .filter(operation -> operation.getOperationType().equals("ORDER_RESUMED"))
                 .toList();
         assertEquals(1, resumed.size());
-        assertEquals("До-оркестрация добавленных услуг заказа.", resumed.getFirst().getUserMessage());
+        assertEquals("Начали бронировать добавленные услуги.", resumed.getFirst().getUserMessage());
     }
 
     @Test

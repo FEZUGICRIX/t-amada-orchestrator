@@ -146,7 +146,7 @@ public class CompositeOrderService {
                 null,
                 null,
                 null,
-                "Заказ успешно создан со статусом NEW.",
+                "Заказ создан.",
                 null,
                 null
         );
@@ -247,7 +247,7 @@ public class CompositeOrderService {
                     null,
                     null,
                     null,
-                    "Начало процесса бронирования услуг заказа (асинхронно).",
+                    "Начали бронирование.",
                     null,
                     null
             );
@@ -333,8 +333,8 @@ public class CompositeOrderService {
             if (target.needsCompensation() && compensator != null) {
                 String compReason = target.isHotel() ? "Замена отеля на альтернативный" : "Модификация шага бронирования";
                 String compUserMsg = target.isHotel()
-                        ? "Бронирование отеля отменено пользователем для выбора альтернативного отеля."
-                        : "Бронирование услуги отменено пользователем для модификации шага.";
+                        ? "Отменили бронь в предыдущем отеле."
+                        : "Отменили прежнюю бронь, чтобы изменить заказ.";
 
                 compensator.compensateSingleStep(orderId, target.stepId(), compReason, compUserMsg);
                 requireCancelled(orderId, target.stepId());
@@ -454,8 +454,8 @@ public class CompositeOrderService {
 
         String auditOp = isHotel ? "HOTEL_REPLACED" : "STEP_MODIFIED";
         String auditDesc = isHotel
-                ? "Отель успешно заменен на альтернативный вариант (resourceId=" + request.resourceId() + "). Выкупленные билеты сохранены."
-                : "Шаг бронирования (" + step.getType() + ") успешно модифицирован (resourceId=" + request.resourceId() + ").";
+                ? "Вы выбрали другой отель."
+                : "Вы изменили условия бронирования " + BookingMessages.serviceName(step.getType()) + ".";
 
         order.recordOperation(
                 step,
@@ -519,7 +519,7 @@ public class CompositeOrderService {
                         orderId,
                         target.stepId(),
                         "Частичная отмена шага пользователем",
-                        "Услуга (" + target.stepType() + ") успешно отменена пользователем."
+                        BookingMessages.cancelled(target.stepType())
                 );
                 // Перечитываем актуальное состояние заказа из БД вместо повторного сохранения устаревшего detached entity
                 return inTransaction(() -> {
@@ -609,7 +609,7 @@ public class CompositeOrderService {
                 .orElseThrow(() -> new InvalidStateTransitionException("Booking step not found: " + stepId));
 
         String reason = "Отменено пользователем";
-        String userMessage = "Услуга отменена пользователем.";
+        String userMessage = BookingMessages.cancelled(step.getType());
         step.cancelPendingOrFailed(reason, userMessage);
         recalculateAndSyncOrder(order, step.getType());
         order.recordOperation(
@@ -620,7 +620,7 @@ public class CompositeOrderService {
                 null,
                 null,
                 null,
-                "Услуга (" + step.getType() + ") отменена пользователем.",
+                userMessage,
                 null,
                 reason
         );

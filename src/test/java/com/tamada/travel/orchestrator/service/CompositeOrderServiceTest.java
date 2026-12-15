@@ -1126,7 +1126,7 @@ class CompositeOrderServiceTest {
         OrderResponse afterHotelCancel = service.cancelStep(orderId, failedHotelStepId);
         assertEquals(BookingStatus.CANCELLED, afterHotelCancel.bookingSteps().get(1).status());
         assertEquals("Отменено пользователем", afterHotelCancel.bookingSteps().get(1).cancellationReason());
-        assertEquals("Услуга отменена пользователем.", afterHotelCancel.bookingSteps().get(1).userMessage());
+        assertEquals("Бронирование отеля отменено.", afterHotelCancel.bookingSteps().get(1).userMessage());
         assertEquals(new BigDecimal("10000.00"), afterHotelCancel.basePrice());
         assertEquals(BookingStatus.CANCELLED, transfer.getStatus());
 

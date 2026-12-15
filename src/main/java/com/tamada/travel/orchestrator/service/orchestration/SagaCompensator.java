@@ -172,9 +172,9 @@ public class SagaCompensator {
         }
 
         String finalOrderFailureReason = failureReason != null ? failureReason : "Отменено пользователем";
-        String finalOrderUserMessage = failureUserMessage != null
+        String finalOrderUserMessage = failedStepType != null
                 ? errorMessageResolver.resolveOrderFailureMessage(failedStepType, failureUserMessage)
-                : "Заказ успешно отменен пользователем.";
+                : Objects.requireNonNullElse(failureUserMessage, "Заказ отменён.");
 
         CompositeOrder cancelledOrder = inTransaction(() -> {
             CompositeOrder order = findOrder(orderId);

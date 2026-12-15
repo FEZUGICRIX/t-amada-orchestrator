@@ -117,6 +117,10 @@ public class CompositeOrder {
     }
 
     private PricingSummary calculatePricing(Function<BookingStep, BigDecimal> stepPrice) {
+        if (status == OrderStatus.CANCELLED) {
+            BigDecimal zero = BigDecimal.ZERO.setScale(2);
+            return new PricingSummary(zero, zero, zero);
+        }
         BigDecimal base = bookingSteps.stream()
                 .filter(BookingStep::isActiveForPricing)
                 .map(stepPrice)
@@ -402,7 +406,8 @@ public class CompositeOrder {
     }
 
     public void startCancelling() {
-        if (status != OrderStatus.FAILED
+        if (status != OrderStatus.NEW
+                && status != OrderStatus.FAILED
                 && status != OrderStatus.PROCESSING
                 && status != OrderStatus.AWAITING_USER_CONFIRMATION
                 && status != OrderStatus.COMPLETED

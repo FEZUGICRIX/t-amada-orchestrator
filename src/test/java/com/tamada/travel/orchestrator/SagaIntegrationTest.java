@@ -42,6 +42,7 @@ import org.springframework.web.client.RestClient;
 import tools.jackson.databind.json.JsonMapper;
 
 import java.lang.reflect.Proxy;
+import java.math.BigDecimal;
 import java.net.URI;
 import java.time.Instant;
 import java.util.ArrayList;
@@ -287,6 +288,7 @@ class SagaIntegrationTest {
                 .andExpect(jsonPath("$.status").value("CANCELLED"));
 
         assertEquals(BookingStatus.FAILED, insurance.getStatus());
+        assertEquals(new BigDecimal("0.00"), order.getTotalPrice());
         assertEquals(BookingStatus.PENDING, order.getBookingSteps().get(3).getStatus());
         assertEquals(OrderStatus.CANCELLED, order.getStatus());
         assertEquals(
@@ -324,7 +326,7 @@ class SagaIntegrationTest {
     }
 
     @Test
-    void shouldCancelOnlyConfirmedStepsFromProcessingOrder() throws Exception {
+    void shouldCancelPendingStepsLocallyAndConfirmedStepsExternally() throws Exception {
         CompositeOrder order = createOrder(BookingType.FLIGHT, BookingType.HOTEL);
         order.startProcessing();
         BookingStep flight = order.startNextBookingStep().orElseThrow();
@@ -339,7 +341,7 @@ class SagaIntegrationTest {
 
         assertEquals(List.of("FLIGHT cancel"), externalCalls);
         assertEquals(BookingStatus.CANCELLED, flight.getStatus());
-        assertEquals(BookingStatus.PENDING, hotel.getStatus());
+        assertEquals(BookingStatus.CANCELLED, hotel.getStatus());
         assertEquals(OrderStatus.CANCELLED, order.getStatus());
         verifyExternalServices();
     }

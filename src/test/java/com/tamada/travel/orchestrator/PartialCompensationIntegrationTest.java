@@ -11,6 +11,7 @@ import com.tamada.travel.orchestrator.model.BookingStatus;
 import com.tamada.travel.orchestrator.model.BookingStep;
 import com.tamada.travel.orchestrator.model.BookingType;
 import com.tamada.travel.orchestrator.model.CompositeOrder;
+import com.tamada.travel.orchestrator.model.FlightDirection;
 import com.tamada.travel.orchestrator.model.OrderStatus;
 import com.tamada.travel.orchestrator.repository.CompositeOrderRepository;
 import com.tamada.travel.orchestrator.service.BookingOrchestrationService;
@@ -27,6 +28,9 @@ import com.tamada.travel.orchestrator.service.sse.OrderSseService;
 import com.tamada.travel.orchestrator.service.validation.OrderValidator;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.MethodSource;
+import org.junit.jupiter.params.provider.Arguments;
 import org.springframework.http.HttpMethod;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.MediaType;
@@ -52,6 +56,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 import java.util.UUID;
+import java.util.stream.Stream;
 
 import static org.junit.jupiter.api.Assertions.*;
 import static org.springframework.test.web.client.match.MockRestRequestMatchers.header;
@@ -382,8 +387,65 @@ class PartialCompensationIntegrationTest {
 
         assertEquals(OrderStatus.CANCELLED, order.getStatus());
         assertEquals(BookingStatus.CANCELLED, flight.getStatus());
-        assertEquals(BookingStatus.FAILED, hotel.getStatus());
+        assertEquals(BookingStatus.CANCELLED, hotel.getStatus());
+        assertEquals(new BigDecimal("0.00"), order.getTotalPrice());
         assertTrue(externalCalls.contains("FLIGHT cancel"));
+        verifyExternalServices();
+    }
+
+    static Stream<Arguments> manualCancellations() {
+        // Indices: outbound, return, hotel, insurance, transfer.
+        return Stream.of(false, true).flatMap(confirmed -> Stream.of(
+                Arguments.of(confirmed, List.of(0), List.of(0)),
+                Arguments.of(confirmed, List.of(1), List.of(1)),
+                Arguments.of(confirmed, List.of(2), List.of(4, 2)),
+                Arguments.of(confirmed, List.of(3), List.of(3)),
+                Arguments.of(confirmed, List.of(4), List.of(4)),
+                Arguments.of(confirmed, List.of(), List.of(4, 3, 2, 1, 0)),
+                Arguments.of(confirmed, List.of(0, 1, 3, 2), List.of(0, 1, 3, 4, 2))
+        ));
+    }
+
+    @ParameterizedTest
+    @MethodSource("manualCancellations")
+    void shouldCancelOnlySelectedServices(boolean confirmed, List<Integer> selected, List<Integer> cancelled)
+            throws Exception {
+        var order = createOrder(BookingType.FLIGHT, BookingType.FLIGHT, BookingType.HOTEL,
+                BookingType.INSURANCE, BookingType.TRANSFER);
+        var steps = order.getBookingSteps();
+        steps.get(1).setFlightDirection(FlightDirection.RETURN);
+        order.recalculatePricing();
+        if (confirmed) {
+            order.startProcessing();
+            for (var step : steps) {
+                step.startProcessing();
+                step.confirm(UUID.randomUUID().toString());
+            }
+            order.complete();
+            for (int i : cancelled) {
+                var step = steps.get(i);
+                expectCancelSuccess(step, UUID.fromString(step.getExternalId()));
+            }
+        }
+
+        if (selected.isEmpty()) {
+            mockMvc.perform(post("/api/v1/orders/{id}/cancel", orderId)).andExpect(status().isOk());
+        }
+        for (int i : selected) {
+            mockMvc.perform(post("/api/v1/orders/{id}/cancel", orderId)
+                            .contentType(MediaType.APPLICATION_JSON)
+                            .content("{\"stepId\":\"" + steps.get(i).getId() + "\"}"))
+                    .andExpect(status().isOk());
+        }
+
+        var unchanged = confirmed ? BookingStatus.CONFIRMED : BookingStatus.PENDING;
+        for (int i = 0; i < steps.size(); i++) {
+            assertEquals(cancelled.contains(i) ? BookingStatus.CANCELLED : unchanged, steps.get(i).getStatus());
+        }
+        int remaining = steps.size() - cancelled.size();
+        var originalStatus = confirmed ? OrderStatus.COMPLETED : OrderStatus.NEW;
+        assertEquals(remaining == 0 ? OrderStatus.CANCELLED : originalStatus, order.getStatus());
+        assertEquals(new BigDecimal("10067.00").multiply(BigDecimal.valueOf(remaining)), order.getTotalPrice());
         verifyExternalServices();
     }
 

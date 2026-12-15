@@ -245,18 +245,13 @@ class CompositeOrderTest {
     }
 
     @Test
-    void shouldRejectCancellationFromNewStatus() {
+    void shouldCancelNewOrderThroughCancellingStatus() {
         CompositeOrder order = CompositeOrder.create();
-
-        assertThrows(
-                InvalidStateTransitionException.class,
-                order::startCancelling
-        );
-        assertThrows(
-                InvalidStateTransitionException.class,
-                order::cancel
-        );
-        assertEquals(OrderStatus.NEW, order.getStatus());
+        assertThrows(InvalidStateTransitionException.class, order::cancel);
+        order.startCancelling();
+        assertEquals(OrderStatus.CANCELLING, order.getStatus());
+        order.cancel();
+        assertEquals(OrderStatus.CANCELLED, order.getStatus());
     }
 
     @Test

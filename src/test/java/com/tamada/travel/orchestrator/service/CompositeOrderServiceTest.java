@@ -76,6 +76,7 @@ class CompositeOrderServiceTest {
     @Test
     void cancellingHotelCancelsDependentPendingTransfer() {
         CompositeOrder order = CompositeOrder.create();
+        order.addBookingStep(BookingType.FLIGHT, UUID.randomUUID(), BigDecimal.TEN);
         BookingStep hotel = order.addBookingStep(BookingType.HOTEL, UUID.randomUUID(), BigDecimal.TEN);
         BookingStep transfer = order.addBookingStep(BookingType.TRANSFER, UUID.randomUUID(), BigDecimal.ONE);
         UUID orderId = UUID.randomUUID();
@@ -831,7 +832,7 @@ class CompositeOrderServiceTest {
     }
 
     @Test
-    void shouldCancelStepSuccessfully() {
+    void shouldUseFullCancellationForLastConfirmedStep() {
         UUID orderId = UUID.randomUUID();
         UUID stepId = UUID.randomUUID();
 
@@ -846,10 +847,11 @@ class CompositeOrderServiceTest {
 
         when(repository.findById(orderId)).thenReturn(Optional.of(order));
 
+        when(compensator.cancelConfirmedSteps(orderId, true)).thenReturn(order);
         OrderResponse response = service.cancelStep(orderId, stepId);
 
         assertNotNull(response);
-        verify(compensator).compensateSingleStep(eq(orderId), eq(stepId), any(), any());
+        verify(compensator).cancelConfirmedSteps(orderId, true);
         verify(repository, never()).save(any());
     }
 

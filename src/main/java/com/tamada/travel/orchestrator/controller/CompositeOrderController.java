@@ -405,7 +405,7 @@ public class CompositeOrderController {
     @PostMapping("/{id}/steps/{stepId}/cancel")
     @Operation(
             summary = "Частичная отмена шага бронирования",
-            description = "Выполняет частичную компенсацию (отмену) отдельного шага бронирования без отмены всего составного заказа."
+            description = "Отменяет выбранную услугу. При отмене отеля также отменяются трансферы. После отмены последней услуги заказ переходит в CANCELLED."
     )
     @ApiResponses({
             @ApiResponse(
@@ -434,7 +434,7 @@ public class CompositeOrderController {
     @PostMapping("/{id}/cancel")
     @Operation(
             summary = "Отменить заказ или отдельный шаг (универсальный эндпоинт отмены)",
-            description = "Если в теле запроса передан stepId, выполняется частичная отмена конкретного шага без отмены всего заказа. Если тело не передано или stepId отсутствует, отменяется весь составной заказ с компенсацией выполненных броней."
+            description = "С stepId отменяется выбранная услуга, для отеля также отменяются трансферы. Без stepId или при отмене последней услуги отменяется весь заказ."
     )
     @ApiResponses({
             @ApiResponse(
@@ -470,7 +470,7 @@ public class CompositeOrderController {
     public OrderResponse deleteOrder(
             @Parameter(description = "Уникальный идентификатор заказа", example = "01a10131-40db-780d-8f1c-9a4b0789cfd3")
             @PathVariable UUID id,
-            @Parameter(description = "Идентификатор шага (опционально, если передан - отменяется только он)")
+            @Parameter(description = "Идентификатор услуги. Вместе с отелем отменяются трансферы.")
             @RequestParam(required = false) UUID stepId) {
         if (stepId != null) {
             return service.cancelStep(id, stepId);

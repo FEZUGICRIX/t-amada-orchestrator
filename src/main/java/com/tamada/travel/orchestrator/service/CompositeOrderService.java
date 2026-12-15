@@ -507,7 +507,12 @@ public class CompositeOrderService {
         return withLock(orderId, () -> {
             StepCancellationTarget target = inTransaction(() -> resolveCancellationTarget(orderId, stepId));
 
-            if (target.stepType() == BookingType.HOTEL) prepareDependentTransfers(orderId, false);
+            if (target.stepType() == BookingType.HOTEL) {
+                prepareDependentTransfers(orderId, false);
+            }
+            if (target.closesOrder()) {
+                return orderMapper.toResponse(compensator.cancelConfirmedSteps(orderId, true));
+            }
 
             if (target.requiresCompensator()) {
                 compensator.compensateSingleStep(
@@ -586,22 +591,15 @@ public class CompositeOrderService {
         BookingStep step = order.findBookingStep(stepId)
                 .orElseThrow(() -> new InvalidStateTransitionException("Booking step not found: " + stepId));
 
-        if (step.getStatus() == BookingStatus.CONFIRMED
-                || step.getStatus() == BookingStatus.AWAITING_PRICE_CONFIRMATION) {
-            if (compensator != null) {
-                return new StepCancellationTarget(step.getId(), step.getType(), true);
-            }
-            if (step.getStatus() == BookingStatus.AWAITING_PRICE_CONFIRMATION) {
-                return new StepCancellationTarget(step.getId(), step.getType(), false);
-            }
-            throw new InvalidStateTransitionException("Cannot cancel step in status " + step.getStatus());
-        }
-
-        if (step.getStatus() == BookingStatus.PENDING || step.getStatus() == BookingStatus.FAILED) {
-            return new StepCancellationTarget(step.getId(), step.getType(), false);
-        }
-
-        throw new InvalidStateTransitionException("Cannot cancel step in status " + step.getStatus());
+        boolean requiresCompensator = switch (step.getStatus()) {
+            case CONFIRMED, AWAITING_PRICE_CONFIRMATION -> true;
+            case PENDING, FAILED -> false;
+            default -> throw new InvalidStateTransitionException("Cannot cancel step in status " + step.getStatus());
+        };
+        boolean closesOrder = order.getBookingSteps().stream()
+                .filter(other -> other.getStatus() != BookingStatus.CANCELLED && other != step)
+                .allMatch(other -> step.getType() == BookingType.HOTEL && other.getType() == BookingType.TRANSFER);
+        return new StepCancellationTarget(stepId, step.getType(), requiresCompensator, closesOrder);
     }
 
     private OrderResponse applyCancelSkippedStep(UUID orderId, UUID stepId) {
@@ -724,6 +722,6 @@ public class CompositeOrderService {
     private record StepModificationTarget(UUID stepId, boolean isHotel, boolean needsCompensation) {
     }
 
-    private record StepCancellationTarget(UUID stepId, BookingType stepType, boolean requiresCompensator) {
+    private record StepCancellationTarget(UUID stepId, BookingType stepType, boolean requiresCompensator, boolean closesOrder) {
     }
 }

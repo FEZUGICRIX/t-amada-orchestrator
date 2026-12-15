@@ -181,11 +181,11 @@ public class SagaCompensator {
 
             if (failedStepType == null) {
                 for (BookingStep step : order.getBookingSteps()) {
-                    if (step.getStatus() == BookingStatus.PENDING) {
+                    if (step.getStatus() == BookingStatus.PENDING || step.getStatus() == BookingStatus.FAILED) {
                         String skipReason = errorMessageResolver.resolveManualCancellationReason(step.getType());
                         String skipUserMsg = errorMessageResolver.resolveManualCancellationUserMessage(step.getType());
-                        step.markSkipped(skipReason, skipUserMsg);
-                        order.recordOperation(step, step.getType(), "SKIP", "SKIPPED",
+                        step.cancelPendingOrFailed(skipReason, skipUserMsg);
+                        order.recordOperation(step, step.getType(), "MANUAL_CANCEL", "CANCELLED",
                                 null, null, null, skipUserMsg, null, skipReason);
                     }
                 }

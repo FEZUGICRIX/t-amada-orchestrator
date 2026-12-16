@@ -477,7 +477,7 @@ public class BookingOrchestrationService {
 
             CompositeOrder.PricingSummary proposedPricing = order.calculateProposedPricing();
             String orderReason = "Изменение цены поставщиком (" + reasonBuilder + ")";
-            String orderUserMessage = "Итого с сервисным сбором — "
+            String orderUserMessage = "С учётом сервисного сбора заказ стоит "
                     + BookingMessages.money(proposedPricing.totalPrice()) + ". Ждём вашего решения.";
 
             order.awaitUserConfirmation(orderReason, orderUserMessage);

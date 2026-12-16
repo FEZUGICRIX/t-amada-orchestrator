@@ -30,7 +30,7 @@ public final class BookingMessages {
     }
 
     static String priceConfirmed(BigDecimal total) {
-        return "Вы подтвердили новую стоимость заказа — " + money(total) + ".";
+        return "Вы подтвердили новую стоимость заказа в размере " + money(total) + ".";
     }
 
     static String money(BigDecimal amount) {
